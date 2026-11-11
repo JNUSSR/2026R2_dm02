@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 
+set(ROBOT_COMM_PROTOCOL "IBUS" CACHE STRING "UART7 protocol: IBUS or MAVLINK")
+set_property(CACHE ROBOT_COMM_PROTOCOL PROPERTY STRINGS IBUS MAVLINK)
+if(NOT ROBOT_COMM_PROTOCOL MATCHES "^(IBUS|MAVLINK)$")
+    message(FATAL_ERROR "ROBOT_COMM_PROTOCOL must be IBUS or MAVLINK")
+endif()
+
 #
 # This file is generated only once,
 # and is not re-generated if converter is called multiple times.
@@ -90,7 +96,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
+    ROBOT_COMM_PROTOCOL_${ROBOT_COMM_PROTOCOL}=1
 )
 
 # Remove wrong libob.a library dependency when using cpp files

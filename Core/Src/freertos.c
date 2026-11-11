@@ -32,6 +32,7 @@
 #include "DrawKFS_Task.h"
 #include "ClampingTask.h"
 #include "Uart_Task.h"
+#include "4_Task/Communication/communication_config.h"
 
 /* USER CODE END Includes */
 
@@ -87,7 +88,7 @@ osThreadId_t ChassisTaskHandle;
 const osThreadAttr_t ChassisTask_attributes = {
   .name = "ChassisTask",
   .stack_size = 512 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
+  .priority = (osPriority_t) osPriorityHigh,
 };
 
 /* Private function prototypes -----------------------------------------------*/
@@ -124,6 +125,13 @@ void MX_FREERTOS_Init(void) {
 
   /* USER CODE BEGIN RTOS_SEMAPHORES */
   /* add semaphores, ... */
+#if defined(ROBOT_COMM_PROTOCOL_MAVLINK)
+  uartSemaphoreHandle = osSemaphoreNew(1, 0, &uartSemaphore_attributes);
+  if (uartSemaphoreHandle == NULL)
+  {
+    Error_Handler();
+  }
+#endif
   /* USER CODE END RTOS_SEMAPHORES */
 
   /* USER CODE BEGIN RTOS_TIMERS */

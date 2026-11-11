@@ -34,6 +34,7 @@
  *
  */
 typedef void (*UART_Callback)(uint8_t *Buffer, uint16_t Length);
+typedef void (*UART_Error_Callback)();
 
 /**
  * @brief UART通信处理结构体
@@ -72,7 +73,9 @@ extern struct Struct_UART_Manage_Object UART10_Manage_Object;
 
 /* Exported function declarations --------------------------------------------*/
 
-void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function);
+// Optional UART7 error hook; other UARTs keep their existing recovery behavior.
+HAL_StatusTypeDef UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function,
+                           UART_Error_Callback Error_Function = nullptr);
 
 void UART_Reinit(UART_HandleTypeDef * huart);
 

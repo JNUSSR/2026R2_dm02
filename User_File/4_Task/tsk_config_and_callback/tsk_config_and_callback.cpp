@@ -111,6 +111,12 @@ void CAN2_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
         case (0x204):
             Chassis_CAN_Rx_Dispatch(&hfdcan2, Header, Buffer);
             break;
+        case (0x005):
+        case (0x006):
+        case (0x007):
+        case (0x008):
+            Chassis_CAN_Rx_Dispatch(&hfdcan2, Header, Buffer);
+            break;
         case (0x205):
             climbingCtrl.motor_wheel_l_.CAN_RxCpltCallback();
             break;
@@ -148,6 +154,8 @@ void Task1ms_Callback()
 {
     // 在1ms定时器中断中调用CAN回调函数, 防止任务多次重复发送导致电机疯转
     TIM_1ms_CAN_PeriodElapsedCallback();
+
+    Chassis_Task_1ms_Notify();
     
     // 喂狗
     TIM_1ms_IWDG_PeriodElapsedCallback();

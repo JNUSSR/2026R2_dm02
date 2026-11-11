@@ -16,6 +16,8 @@
 
 #include "drv_uart.h"
 
+static UART_Error_Callback UART7_Error_Function = nullptr;
+
 /* Private macros ------------------------------------------------------------*/
 
 /* Private types -------------------------------------------------------------*/
@@ -44,7 +46,8 @@ __attribute__((section(".ram_d2"))) Struct_UART_Manage_Object UART10_Manage_Obje
  * @param Callback_Function 处理回调函数
  * @param Rx_Buffer_Length 接收缓冲区长度
  */
-void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
+HAL_StatusTypeDef UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function,
+                           UART_Error_Callback Error_Function)
 {
     if (huart->Instance == USART1)
     {
@@ -52,7 +55,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART1_Manage_Object.Callback_Function = Callback_Function;
 
         UART1_Manage_Object.Rx_Buffer_Active = UART1_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART1_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART1_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == USART2)
     {
@@ -60,7 +63,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART2_Manage_Object.Callback_Function = Callback_Function;
 
         UART2_Manage_Object.Rx_Buffer_Active = UART2_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART2_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART2_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == USART3)
     {
@@ -68,7 +71,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART3_Manage_Object.Callback_Function = Callback_Function;
 
         UART3_Manage_Object.Rx_Buffer_Active = UART3_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART3_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART3_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == UART4)
     {
@@ -76,7 +79,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART4_Manage_Object.Callback_Function = Callback_Function;
 
         UART4_Manage_Object.Rx_Buffer_Active = UART4_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART4_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART4_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == UART5)
     {
@@ -84,7 +87,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART5_Manage_Object.Callback_Function = Callback_Function;
 
         UART5_Manage_Object.Rx_Buffer_Active = UART5_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART5_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART5_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == USART6)
     {
@@ -92,15 +95,16 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART6_Manage_Object.Callback_Function = Callback_Function;
 
         UART6_Manage_Object.Rx_Buffer_Active = UART6_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART6_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART6_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == UART7)
     {
+        UART7_Error_Function = Error_Function;
         UART7_Manage_Object.UART_Handler = huart;
         UART7_Manage_Object.Callback_Function = Callback_Function;
 
         UART7_Manage_Object.Rx_Buffer_Active = UART7_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART7_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART7_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == UART8)
     {
@@ -108,7 +112,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART8_Manage_Object.Callback_Function = Callback_Function;
 
         UART8_Manage_Object.Rx_Buffer_Active = UART8_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART8_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART8_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == UART9)
     {
@@ -116,7 +120,7 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART9_Manage_Object.Callback_Function = Callback_Function;
 
         UART9_Manage_Object.Rx_Buffer_Active = UART9_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART9_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART9_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
     else if (huart->Instance == USART10)
     {
@@ -124,8 +128,9 @@ void UART_Init(UART_HandleTypeDef *huart, UART_Callback Callback_Function)
         UART10_Manage_Object.Callback_Function = Callback_Function;
 
         UART10_Manage_Object.Rx_Buffer_Active = UART10_Manage_Object.Rx_Buffer_0;
-        HAL_UARTEx_ReceiveToIdle_DMA(huart, UART10_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+        return HAL_UARTEx_ReceiveToIdle_DMA(huart, UART10_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
     }
+    return HAL_ERROR;
 }
 
 /**
@@ -208,6 +213,12 @@ uint8_t UART_Transmit_Data(UART_HandleTypeDef *huart, uint8_t *Data, uint16_t Le
  */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
+    // In normal DMA mode HT does not end reception. Leave buffers untouched.
+    if (huart->Instance == UART7 &&
+        HAL_UARTEx_GetRxEventType(huart) == HAL_UART_RXEVENT_HT)
+    {
+        return;
+    }
     // 判断程序初始化完成
     if (!init_finished)
     {
@@ -475,6 +486,11 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
  */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
+    if (huart->Instance == UART7 && UART7_Error_Function != nullptr)
+    {
+        UART7_Error_Function();
+        return;
+    }
     UART_Reinit(huart);
 }
 

@@ -3,6 +3,23 @@
 //
 
 #include "Uart_Task.h"
+#include "4_Task/Communication/communication_config.h"
+#include "cmsis_os2.h"
+#include "main.h"
+
+#if defined(ROBOT_COMM_PROTOCOL_IBUS)
+#include "2_Device/Remote/IBus/ibus_uart.h"
+
+void UartTask() {
+    // A failed DMA start is retried by Poll without touching control modules.
+    IBus_Uart_Init();
+    for (;;) {
+        IBus_Uart_Poll();
+        osDelay(10);
+    }
+}
+
+#else
 #include "mavlink.h"
 #include "cmsis_os2.h"
 #include "drv_uart.h"
@@ -12,7 +29,10 @@
 #include "ClampingTask.h"
 
 
-uint16_t rx_len = 0;
+static volatile uint16_t rx_len = 0;
+// Own the completed bytes: UART error recovery can restart DMA while this
+// task is parsing. Do not hold a pointer into the DMA buffers across a wait.
+static uint8_t mavlink_rx_buffer[UART_BUFFER_SIZE];
 
 // 左臂标志位
 extern bool drawkfs_flag;
@@ -39,9 +59,16 @@ extern osSemaphoreId_t uartSemaphoreHandle;
 void UartCallback(uint8_t *Buffer, uint16_t Length);
 
 void UartTask() {
-    UART_Init(&huart7, &UartCallback);
+    if (uartSemaphoreHandle == nullptr ||
+        UART_Init(&huart7, &UartCallback) != HAL_OK) {
+        Error_Handler();
+        return;
+    }
     for (;;) {
-        osSemaphoreAcquire(uartSemaphoreHandle, osWaitForever);
+        if (osSemaphoreAcquire(uartSemaphoreHandle, osWaitForever) != osOK) {
+            Error_Handler();
+            return;
+        }
         if (rx_len > 0) {
             mavlink_status_t status;
             mavlink_message_t msg;
@@ -50,7 +77,7 @@ void UartTask() {
 
             for (uint16_t i = 0; i < rx_len; i++) {
                 // mavlink_parse_char 返回 1 表示成功解析出一帧完整的消息
-                if (mavlink_parse_char(chan, UART7_Manage_Object.Rx_Buffer_Ready[i], &msg, &status)) {
+                if (mavlink_parse_char(chan, mavlink_rx_buffer[i], &msg, &status)) {
                     if (msg.msgid == MAVLINK_MSG_ID_ARM_CONTROL) {
                         mavlink_arm_control_t arm_control;
                         mavlink_msg_arm_control_decode(&msg, &arm_control);
@@ -154,15 +181,32 @@ void UartTask() {
                     }
                 }
             }
-            rx_len = 0;
             // 重新开启 DMA + 空闲中断接收，准备接下一批数据
             // 注意：drv_uart.c中开启dma空闲中断的函数被注释
-            HAL_UARTEx_ReceiveToIdle_DMA(&huart7, UART7_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+            const uint32_t mask = __get_PRIMASK();
+            __disable_irq();
+            rx_len = 0;
+            const HAL_StatusTypeDef result = HAL_UARTEx_ReceiveToIdle_DMA(
+                &huart7, UART7_Manage_Object.Rx_Buffer_Active, UART_BUFFER_SIZE);
+            __set_PRIMASK(mask);
+            // Error recovery may already have restarted reception.
+            if (result != HAL_OK && result != HAL_BUSY) {
+                Error_Handler();
+                return;
+            }
         }
     }
 }
 
 void UartCallback(uint8_t *Buffer, uint16_t Length) {
+    // A UART error may have restarted DMA before the pending frame was read.
+    if (rx_len != 0 || Length == 0 || Length > UART_BUFFER_SIZE) {
+        return;
+    }
+    memcpy(mavlink_rx_buffer, Buffer, Length);
     rx_len = Length;
-    osSemaphoreRelease(uartSemaphoreHandle);
+    if (osSemaphoreRelease(uartSemaphoreHandle) != osOK) {
+        Error_Handler();
+    }
 }
+#endif

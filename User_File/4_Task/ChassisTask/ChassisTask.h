@@ -18,9 +18,7 @@ void Chassis_Task_Init(void);
  */
 void Chassis_Task(void* argument);
 
-/**
- * @brief CAN报文分发到轮式底盘模块
- */
+/** @brief CAN2 电机反馈分发。 */
 void Chassis_CAN_Rx_Dispatch(FDCAN_HandleTypeDef* hfdcan, FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer);
 
 /**
@@ -37,6 +35,9 @@ void Chassis_Task_StopImmediate(void);
  * @brief 立即更新底盘控制状态
  */
 void Chassis_Task_Update(void);
+
+/** @brief TIM7 每 1 ms 调用，在中断上下文中唤醒底盘控制任务。 */
+void Chassis_Task_1ms_Notify(void);
 
 /**
  * @brief 设置底盘目标速度（供MAVLink等上层调用）
