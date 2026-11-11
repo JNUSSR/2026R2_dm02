@@ -1,4 +1,5 @@
 #include "ibus_chassis_control.h"
+#include <cmath>
 #include <initializer_list>
 
 namespace chassis
@@ -25,6 +26,35 @@ bool Fresh(const Feedback &feedback, unsigned index, uint32_t now)
 }
 }
 
+void LimitTwist(float twist[3], unsigned gear)
+{
+    if (gear > 2) gear = 2;
+    const float translation = std::sqrt(twist[0] * twist[0] + twist[1] * twist[1]);
+    if (translation > kLinearLimits[gear])
+    {
+        const float scale = kLinearLimits[gear] / translation;
+        twist[0] *= scale;
+        twist[1] *= scale;
+    }
+    if (twist[2] > kYawLimits[gear]) twist[2] = kYawLimits[gear];
+    if (twist[2] < -kYawLimits[gear]) twist[2] = -kYawLimits[gear];
+
+    // For the square geometry, the fastest wheel combines both absolute
+    // translation components with |yaw| * 0.34. This is the exact maximum over
+    // all four wheel vectors, including simultaneous diagonal and yaw commands.
+    const float rotation = std::fabs(twist[2]) * kWheelOffset;
+    const float x = std::fabs(twist[0]) + rotation;
+    const float y = std::fabs(twist[1]) + rotation;
+    const float fastest_wheel = std::sqrt(x * x + y * y);
+    // Tiny rounding margin so float operations cannot cross 800 rad/s.
+    const float wheel_limit = (kDriveMotorOmegaLimit - 0.01f) * kWheelRadius / kDriveGearRatio;
+    if (fastest_wheel > wheel_limit)
+    {
+        const float scale = wheel_limit / fastest_wheel;
+        for (unsigned i = 0; i < 3; ++i) twist[i] *= scale;
+    }
+}
+
 RemoteCommand DecodeRemote(const ibus::Snapshot &remote)
 {
     RemoteCommand command{};
@@ -42,12 +72,10 @@ RemoteCommand DecodeRemote(const ibus::Snapshot &remote)
     else if (Near(remote.channels[8], 2000, 100)) command.gear = 2;
     else return command;
 
-    // First-test limits deliberately identical in all three gears.
-    constexpr float linear_limits[3] = {0.1f, 0.1f, 0.1f};
-    constexpr float yaw_limits[3] = {0.2f, 0.2f, 0.2f};
-    command.twist[0] = Stick(remote.channels[1]) * linear_limits[command.gear];
-    command.twist[1] = -Stick(remote.channels[0]) * linear_limits[command.gear];
-    command.twist[2] = -Stick(remote.channels[3]) * yaw_limits[command.gear];
+    command.twist[0] = Stick(remote.channels[1]) * kLinearLimits[command.gear];
+    command.twist[1] = -Stick(remote.channels[0]) * kLinearLimits[command.gear];
+    command.twist[2] = -Stick(remote.channels[3]) * kYawLimits[command.gear];
+    LimitTwist(command.twist, command.gear);
     command.neutral = command.twist[0] == 0.0f && command.twist[1] == 0.0f && command.twist[2] == 0.0f;
     command.valid = true;
     command.switch_on = on;

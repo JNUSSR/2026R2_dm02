@@ -54,17 +54,22 @@ static void TestMapping()
     auto remote = Remote(true);
     auto command = chassis::DecodeRemote(remote);
     CHECK(command.valid && command.neutral && command.switch_on);
-    remote.channels[0] = 1000;
     remote.channels[1] = 2000;
-    remote.channels[3] = 1000;
+    unsigned index = 0;
     for (uint16_t gear : {1000, 1500, 2000})
     {
         remote.channels[8] = gear;
         command = chassis::DecodeRemote(remote);
         CHECK(command.valid && !command.neutral);
-        CHECK(std::fabs(command.twist[0] - 0.1f) < 1e-7f);
-        CHECK(std::fabs(command.twist[1] - 0.1f) < 1e-7f);
-        CHECK(std::fabs(command.twist[2] - 0.2f) < 1e-7f);
+        const float expected_linear[3] = {0.6f, 1.2f, 2.0f};
+        CHECK(std::fabs(command.twist[0] - expected_linear[index]) < 1e-6f);
+        CHECK(command.twist[1] == 0.0f && command.twist[2] == 0.0f);
+        auto rotation_only = Remote(true);
+        rotation_only.channels[8] = gear;
+        rotation_only.channels[3] = 1000;
+        const auto yaw = chassis::DecodeRemote(rotation_only);
+        CHECK(std::fabs(yaw.twist[2] - static_cast<float>(index + 1)) < 1e-6f);
+        ++index;
     }
     remote.channels[0] = 2000;
     remote.channels[1] = 1000;
@@ -90,6 +95,58 @@ static void TestMapping()
     CHECK(!chassis::DecodeRemote(remote).valid);
     CHECK(std::fabs(chassis::kDriveGearRatio * 20.0f - 384.0641711f) < 0.0001f);
     CHECK(chassis::kCurrentScale * 10.0f == 8192.0f);
+}
+
+static void TestCombinedSpeedLimit()
+{
+    // Independently reconstruct all four physical wheel velocities. Exercise
+    // diagonal translation plus both rotation directions in every speed gear.
+    const float expected_linear[3] = {0.6f, 1.2f, 2.0f};
+    const float expected_yaw[3] = {1.0f, 2.0f, 3.0f};
+    for (unsigned gear = 0; gear < 3; ++gear)
+    for (uint16_t forward : {1000, 1250, 1500, 1750, 2000})
+    for (uint16_t lateral : {1000, 1250, 1500, 1750, 2000})
+    for (uint16_t yaw : {1000, 1250, 1500, 1750, 2000})
+    {
+        auto remote = Remote(true);
+        remote.channels[8] = static_cast<uint16_t>(1000 + 500 * gear);
+        remote.channels[1] = forward;
+        remote.channels[0] = lateral;
+        remote.channels[3] = yaw;
+        const auto command = chassis::DecodeRemote(remote);
+        CHECK(command.valid);
+        const float vx = command.twist[0], vy = command.twist[1], wz = command.twist[2];
+        CHECK(std::hypot(vx, vy) <= expected_linear[gear] + 1e-6f);
+        CHECK(std::fabs(wz) <= expected_yaw[gear] + 1e-6f);
+        CHECK((forward - 1500) * vx >= 0.0f);
+        CHECK((1500 - lateral) * vy >= 0.0f);
+        CHECK((1500 - yaw) * wz >= 0.0f);
+        for (float x : {-0.34f, 0.34f})
+        for (float y : {-0.34f, 0.34f})
+        {
+            const double wheel_speed = std::hypot(static_cast<double>(vx) - wz * y,
+                static_cast<double>(vy) + wz * x);
+            const double shaft_speed = wheel_speed / 0.05 * (3591.0 / 187.0);
+            CHECK(shaft_speed <= 800.0);
+        }
+    }
+    // Diagonal stick input must not turn a 2 m/s gear into 2.83 m/s.
+    auto diagonal = Remote(true);
+    diagonal.channels[8] = 2000;
+    diagonal.channels[0] = 1000;
+    diagonal.channels[1] = 2000;
+    auto command = chassis::DecodeRemote(diagonal);
+    CHECK(std::fabs(std::hypot(command.twist[0], command.twist[1]) - 2.0f) < 1e-6f);
+    CHECK(command.twist[0] == command.twist[1]);
+
+    // A saturated combined command preserves its translation/yaw proportion.
+    auto mixed = Remote(true);
+    mixed.channels[8] = 2000;
+    mixed.channels[1] = 2000;
+    mixed.channels[3] = 1000;
+    command = chassis::DecodeRemote(mixed);
+    CHECK(command.twist[0] < 2.0f && command.twist[2] < 3.0f);
+    CHECK(std::fabs(command.twist[0] / command.twist[2] - 2.0f / 3.0f) < 1e-6f);
 }
 
 static void TestEnableAndFaults()
@@ -234,6 +291,7 @@ static void TestResetAndHoming()
 int main()
 {
     TestMapping();
+    TestCombinedSpeedLimit();
     TestEnableAndFaults();
     TestResetAndHoming();
     std::puts("Chassis mapping, fault latching, homing and full reset tests passed.");

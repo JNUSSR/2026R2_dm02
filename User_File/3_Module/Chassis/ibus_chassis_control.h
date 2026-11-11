@@ -9,6 +9,15 @@ constexpr uint32_t kMotorTimeoutMs = 200;
 constexpr uint32_t kNeutralTimeMs = 200;
 constexpr float kDriveGearRatio = 3591.0f / 187.0f;
 constexpr float kCurrentScale = 16384.0f / 20.0f;
+constexpr float kLinearLimits[3] = {0.6f, 1.2f, 2.0f}; // translation magnitude, m/s
+constexpr float kYawLimits[3] = {1.0f, 2.0f, 3.0f}; // rad/s
+constexpr float kWheelRadius = 0.05f;
+constexpr float kWheelOffset = 0.34f; // absolute wheel x and y coordinates, m
+constexpr float kDriveMotorOmegaLimit = 800.0f;
+
+// Cap translation magnitude and yaw, then scale the entire twist together to
+// keep all four motor shaft speed targets within the model's 800 rad/s limit.
+void LimitTwist(float twist[3], unsigned gear);
 
 enum class State : uint8_t { Disabled, Acquiring, Controlling };
 enum class StopReason : uint8_t

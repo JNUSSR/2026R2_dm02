@@ -300,9 +300,11 @@ void Chassis_Set_Target(float, float, float) {}
 void Chassis_Task_Update(void) {} // The 1 ms task alone advances the model.
 void Chassis_Speed_Limit(float *vx, float *vy, float *vw)
 {
-    if (vx) *vx = Clamp(*vx, -0.1f, 0.1f);
-    if (vy) *vy = Clamp(*vy, -0.1f, 0.1f);
-    if (vw) *vw = Clamp(*vw, -0.2f, 0.2f);
+    float twist[3] = {vx ? *vx : 0.0f, vy ? *vy : 0.0f, vw ? *vw : 0.0f};
+    chassis::LimitTwist(twist, 2);
+    if (vx) *vx = twist[0];
+    if (vy) *vy = twist[1];
+    if (vw) *vw = twist[2];
 }
 
 void Chassis_Task(void *argument)
