@@ -22,3 +22,19 @@ if(MINGW)
 endif()
 add_test(NAME communication_tests COMMAND communication_tests)
 set_tests_properties(communication_tests PROPERTIES TIMEOUT 15)
+
+add_executable(chassis_tests
+    chassis_tests.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/ibus_chassis_control.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_runtime.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/SwerveControlCodeGen.cpp
+)
+target_include_directories(chassis_tests PRIVATE ${REPO_ROOT}/User_File)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(chassis_tests PRIVATE -Wall -Wextra)
+endif()
+if(MINGW)
+    target_link_options(chassis_tests PRIVATE -static)
+endif()
+add_test(NAME chassis_tests COMMAND chassis_tests)
+set_tests_properties(chassis_tests PROPERTIES TIMEOUT 15)

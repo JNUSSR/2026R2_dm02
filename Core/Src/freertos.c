@@ -115,6 +115,10 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
 
+#if ROBOT_CHASSIS_ONLY
+  // Bind motor objects before CAN interrupts can deliver their first feedback.
+  Chassis_Task_Init();
+#endif
   Task_Init();
 
   /* USER CODE END Init */
@@ -146,6 +150,7 @@ void MX_FREERTOS_Init(void) {
   /* creation of MAVLinkTask */
   MAVLinkTaskHandle = osThreadNew(StartMAVLinkTask, NULL, &MAVLinkTask_attributes);
 
+#if !ROBOT_CHASSIS_ONLY
   /* creation of ClimbingTask */
   ClimbingTaskHandle = osThreadNew(StartTaskClimbing, NULL, &ClimbingTask_attributes);
 
@@ -154,9 +159,14 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of ClampingTask */
   ClampingTaskHandle = osThreadNew(StartTaskClamping, NULL, &ClampingTask_attributes);
+#endif
 
   /* creation of ChassisTask */
   ChassisTaskHandle = osThreadNew(StartTaskChassis, NULL, &ChassisTask_attributes);
+  if (MAVLinkTaskHandle == NULL || ChassisTaskHandle == NULL)
+  {
+    Error_Handler();
+  }
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */

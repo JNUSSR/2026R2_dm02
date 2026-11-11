@@ -1,4 +1,7 @@
 #include "ChassisTask.h"
+#include "4_Task/Communication/communication_config.h"
+
+#if !defined(ROBOT_COMM_PROTOCOL_IBUS)
 
 #include "cmsis_os.h"
 #include "2_Device/Motor/Motor_DJI/dvc_motor_dji.h"
@@ -226,3 +229,4 @@ void Chassis_Task(void *argument)
         ChassisControlCycle();
     }
 }
+#endif

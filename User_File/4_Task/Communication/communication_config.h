@@ -6,4 +6,12 @@
 #error "Select exactly one ROBOT_COMM_PROTOCOL using CMake: IBUS or MAVLINK"
 #endif
 
+// The current iBUS firmware is dedicated to the chassis on CAN2. MAVLink keeps
+// the legacy whole-robot configuration for explicit rollback only.
+#if defined(ROBOT_COMM_PROTOCOL_IBUS)
+#define ROBOT_CHASSIS_ONLY 1
+#else
+#define ROBOT_CHASSIS_ONLY 0
+#endif
+
 #endif

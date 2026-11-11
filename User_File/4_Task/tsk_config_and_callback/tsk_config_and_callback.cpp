@@ -9,6 +9,7 @@
 /* Includes ------------------------------------------------------------------*/
 
 #include "tsk_config_and_callback.h"
+#include "4_Task/Communication/communication_config.h"
 
 #include "fdcan.h"
 #include "spi.h"
@@ -80,6 +81,7 @@ extern Class_Motor_DJI_C620 Motor_Z_R;
 extern Class_Motor_DJI_C610 Motor_X_R;
 extern Class_Motor_DJI_C620 Motor_R_R;
  
+#if !ROBOT_CHASSIS_ONLY
 static void CAN1_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
     switch (Header.Identifier) {
         case (0x201): {
@@ -102,6 +104,7 @@ static void CAN1_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer
             break;
     }
 }
+#endif
 
 void CAN2_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
     switch (Header.Identifier) {
@@ -117,15 +120,18 @@ void CAN2_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
         case (0x008):
             Chassis_CAN_Rx_Dispatch(&hfdcan2, Header, Buffer);
             break;
+#if !ROBOT_CHASSIS_ONLY
         case (0x205):
             climbingCtrl.motor_wheel_l_.CAN_RxCpltCallback();
             break;
         case (0x206):
             climbingCtrl.motor_wheel_r_.CAN_RxCpltCallback();
             break;
+#endif
     }
 }
 
+#if !ROBOT_CHASSIS_ONLY
 void CAN3_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
     switch (Header.Identifier) {
         case (0x201):
@@ -144,6 +150,7 @@ void CAN3_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
             break;
     }
 }
+#endif
 
 
 /**
@@ -153,7 +160,9 @@ void CAN3_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
 void Task1ms_Callback()
 {
     // 在1ms定时器中断中调用CAN回调函数, 防止任务多次重复发送导致电机疯转
+#if !ROBOT_CHASSIS_ONLY
     TIM_1ms_CAN_PeriodElapsedCallback();
+#endif
 
     Chassis_Task_1ms_Notify();
     
@@ -192,9 +201,13 @@ void Task_Init()
 
     // 电机的CAN
     // CAN_Init(&hfdcan1, CAN1_Callback);
+#if !ROBOT_CHASSIS_ONLY
     CAN_Init(&hfdcan1, CAN1_Global_Call_Back);
+#endif
     CAN_Init(&hfdcan2, CAN2_Global_Call_Back);
+#if !ROBOT_CHASSIS_ONLY
     CAN_Init(&hfdcan3, CAN3_Global_Call_Back); 
+#endif
 
     // 电源相关ADC
     ADC_Init(&hadc1, 1);
@@ -203,15 +216,21 @@ void Task_Init()
     BSP_Power.Init(false, false, true);
 
     // 定时器中断初始化
+#if !ROBOT_CHASSIS_ONLY
     HAL_TIM_Base_Start_IT(&htim4);
+#endif
     HAL_TIM_Base_Start_IT(&htim5);
     HAL_TIM_Base_Start_IT(&htim6);
     HAL_TIM_Base_Start_IT(&htim7);
+#if !ROBOT_CHASSIS_ONLY
     HAL_TIM_Base_Start_IT(&htim8);
+#endif
 
 
     //在Task_Init中初始化Task_Clamping，解决了按复位按钮后电机无法正常运行的问题
+#if !ROBOT_CHASSIS_ONLY
     clampingCtrl.Init(&hfdcan1);
+#endif
 
     // 标记初始化完成
     init_finished = true;
