@@ -13,6 +13,7 @@ void SwerveRuntime::Reset()
     output_ = Output{};
     homed_ = false;
     homing_steps_ = 0;
+    homing_dwell_ = 0;
     active_ = true;
 }
 
@@ -20,12 +21,13 @@ bool SwerveRuntime::Step(const Input &input)
 {
     if (!active_) return false;
     Input model_input = input;
-    bool at_zero = true;
+    bool at_home = true;
     for (unsigned i = 0; i < 4; ++i)
     {
         if (!std::isfinite(input.Chassis_Input_Bus_dm_pos[i]) ||
             !std::isfinite(input.Chassis_Input_Bus_dji_vel[i])) { Stop(); return false; }
-        at_zero = at_zero && std::fabs(input.Chassis_Input_Bus_dm_pos[i]) <= 0.05f;
+        const float offset = SwerveControlCodeGen_ste_ConstP.SteeringOffset_Value[i];
+        at_home = at_home && std::fabs(input.Chassis_Input_Bus_dm_pos[i] - offset) <= 0.05f;
     }
     for (unsigned i = 0; i < 3; ++i)
     {
@@ -53,8 +55,17 @@ bool SwerveRuntime::Step(const Input &input)
     if (!homed_)
     {
         if (homing_steps_ < 2) ++homing_steps_;
-        // Both generated MATLAB functions must have run past their first-call path.
-        if (homing_steps_ >= 2 && at_zero) homed_ = true;
+        // The model has no Ready output. Mirror its homing contract without
+        // accessing private DWork: skip its first-call path, wait for every
+        // commanded position to reach the calibrated offset, then require all
+        // measured errors <= 0.05 rad continuously for 50 fixed 1 ms steps.
+        bool targets_at_home = true;
+        for (unsigned i = 0; i < 4; ++i)
+            targets_at_home = targets_at_home && output_.Chassis_Output_Bus_dm_p_cmd[i] ==
+                SwerveControlCodeGen_ste_ConstP.SteeringOffset_Value[i];
+        if (homing_steps_ >= 2 && targets_at_home && at_home) ++homing_dwell_;
+        else homing_dwell_ = 0;
+        homed_ = homing_dwell_ >= 50;
     }
     return true;
 }

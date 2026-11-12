@@ -236,8 +236,16 @@ static void TestResetAndHoming()
     Runtime dirty;
     dirty.Reset();
     Runtime::Input input{};
+    for (unsigned i = 0; i < 4; ++i)
+        input.Chassis_Input_Bus_dm_pos[i] = SwerveControlCodeGen_ste_ConstP.SteeringOffset_Value[i];
     CHECK(dirty.Step(input));
     CHECK(!dirty.IsHomed());
+    for (unsigned step = 0; step < 49; ++step)
+    {
+        CHECK(dirty.Step(input));
+        CHECK(!dirty.IsHomed());
+        for (float current : dirty.GetOutput().Chassis_Output_Bus_dji_current) CHECK(current == 0.0f);
+    }
     CHECK(dirty.Step(input));
     CHECK(dirty.IsHomed());
     bool observed_current = false;
@@ -269,15 +277,17 @@ static void TestResetAndHoming()
     for (float &position : input.Chassis_Input_Bus_dm_pos) position = 0.8f;
     for (unsigned step = 0; step < 1500; ++step)
     {
-        const float position = step < 800 ? 0.8f - step * 0.001f : 0.0f;
-        for (float &value : input.Chassis_Input_Bus_dm_pos) value = position;
+        // Ideal steering follower: feed back the preceding command, including
+        // the calibrated nonzero home positions.
+        if (step > 0)
+            for (unsigned i = 0; i < 4; ++i)
+                input.Chassis_Input_Bus_dm_pos[i] = fresh.GetOutput().Chassis_Output_Bus_dm_p_cmd[i];
         CHECK(dirty.Step(input) && fresh.Step(input));
         SameOutput(dirty.GetOutput(), fresh.GetOutput());
         if (step == 0)
             CHECK(dirty.GetOutput().Chassis_Output_Bus_dm_p_cmd[0] == 0.8f);
-        if (position > 0.05f)
+        if (!dirty.IsHomed())
         {
-            CHECK(!dirty.IsHomed());
             for (float current : dirty.GetOutput().Chassis_Output_Bus_dji_current) CHECK(current == 0.0f);
         }
     }

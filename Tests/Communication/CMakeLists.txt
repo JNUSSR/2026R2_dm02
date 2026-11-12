@@ -27,7 +27,11 @@ add_executable(chassis_tests
     chassis_tests.cpp
     ${REPO_ROOT}/User_File/3_Module/Chassis/ibus_chassis_control.cpp
     ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_runtime.cpp
-    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/SwerveControlCodeGen.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/SwerveControlCodeGen_steer_corrected.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/SwerveControlCodeGen_steer_corrected_data.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/rt_nonfinite.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/rtGetInf.cpp
+    ${REPO_ROOT}/User_File/3_Module/Chassis/swerve_codegen/rtGetNaN.cpp
 )
 target_include_directories(chassis_tests PRIVATE ${REPO_ROOT}/User_File)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

@@ -1,7 +1,7 @@
 #ifndef SSR_SWERVE_RUNTIME_H
 #define SSR_SWERVE_RUNTIME_H
 
-#include "swerve_codegen/SwerveControlCodeGen.h"
+#include "swerve_codegen/SwerveControlCodeGen_steer_corrected.h"
 
 namespace chassis
 {
@@ -9,8 +9,8 @@ namespace chassis
 class SwerveRuntime
 {
 public:
-    using Input = SwerveController::ExtU_SwerveControlCodeGen_T;
-    using Output = SwerveController::ExtY_SwerveControlCodeGen_T;
+    using Input = SwerveController::ExtU_SwerveControlCodeGen_ste_T;
+    using Output = SwerveController::ExtY_SwerveControlCodeGen_ste_T;
     void Reset();
     void Stop() { active_ = false; homed_ = false; }
     bool Step(const Input &input);
@@ -23,6 +23,7 @@ private:
     bool active_ = false;
     bool homed_ = false;
     unsigned homing_steps_ = 0;
+    unsigned homing_dwell_ = 0;
 };
 } // namespace chassis
 #endif

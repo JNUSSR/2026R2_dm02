@@ -6,7 +6,7 @@
 #include "cmsis_os.h"
 #include "2_Device/Motor/Motor_DJI/dvc_motor_dji.h"
 #include "2_Device/Motor/Motor_DM/dvc_motor_dm.h"
-#include "3_Module/Chassis/swerve_codegen/SwerveControlCodeGen.h"
+#include "3_Module/Chassis/swerve_codegen/SwerveControlCodeGen_steer_corrected.h"
 
 extern FDCAN_HandleTypeDef hfdcan2;
 
@@ -61,7 +61,7 @@ void ApplySteeringOutput(const uint32_t now, const bool command_timed_out)
     const bool feedback_healthy = MotorFeedbackHealthy(now);
     if (feedback_healthy && !command_timed_out)
     {
-        SwerveController::ExtU_SwerveControlCodeGen_T input = {};
+        SwerveController::ExtU_SwerveControlCodeGen_ste_T input = {};
         input.Chassis_Input_Bus_twist[0] = Clamp(g_target_vx, kFirstTestLinearLimit);
         input.Chassis_Input_Bus_twist[1] = Clamp(g_target_vy, kFirstTestLinearLimit);
         input.Chassis_Input_Bus_twist[2] = Clamp(g_target_vw, kFirstTestAngularLimit);
