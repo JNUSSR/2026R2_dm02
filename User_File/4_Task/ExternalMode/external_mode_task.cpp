@@ -6,7 +6,6 @@
 #include "ext_mode.h"
 #include "EXT_IMU_Test.h"
 #include "4_Task/ExternalMode/xcp_rtiostream.h"
-#include "2_Device/BSP/Buzzer/bsp_buzzer.h"
 #include "main.h"
 #include "usart.h"
 
@@ -18,7 +17,7 @@ EXT_IMU_Test EXT_IMU_Test_Obj;
 
 namespace
 {
-constexpr ScopeChannelMode scopeChannelMode = ScopeChannelMode::YawPitchVqfLoad;
+constexpr ScopeChannelMode scopeChannelMode = ScopeChannelMode::YawBiasZRawGyroZ;
 osSemaphoreId_t modelTickSemaphore = nullptr;
 osThreadId_t modelTaskHandle = nullptr;
 osThreadId_t xcpTaskHandle = nullptr;
@@ -64,54 +63,9 @@ void ReportModelChecksums()
     }
 }
 
-[[noreturn]] void SignalXcpFault(uint8_t phase, extmodeErrorCode_T code)
-{
-    xcpInitialized.store(false, std::memory_order_release);
-    if (modelTaskHandle != nullptr)
-    {
-        (void)osThreadSuspend(modelTaskHandle);
-    }
-
-    BSP_Buzzer.Init(BUZZER_FREQUENCY_C5, 0.0f);
-    const uint32_t magnitude = (code < 0)
-        ? static_cast<uint32_t>(-static_cast<int32_t>(code))
-        : static_cast<uint32_t>(code);
-    const auto playDigit = [](uint32_t digit)
-    {
-        const uint32_t pulses = (digit == 0U) ? 10U : digit;
-        for (uint32_t i = 0; i < pulses; ++i)
-        {
-            BSP_Buzzer.Set_Loudness(0.45f);
-            osDelay(100U);
-            BSP_Buzzer.Set_Loudness(0.0f);
-            osDelay(120U);
-        }
-    };
-
-    for (;;)
-    {
-        for (uint8_t i = 0; i < phase; ++i)
-        {
-            BSP_Buzzer.Set_Loudness(0.45f);
-            osDelay(300U);
-            BSP_Buzzer.Set_Loudness(0.0f);
-            osDelay(180U);
-        }
-        osDelay(700U);
-        if (magnitude >= 100U)
-        {
-            playDigit((magnitude / 100U) % 10U);
-            osDelay(500U);
-        }
-        if (magnitude >= 10U)
-        {
-            playDigit((magnitude / 10U) % 10U);
-            osDelay(500U);
-        }
-        playDigit(magnitude % 10U);
-        osDelay(1400U);
-    }
-}
+volatile uint8_t lastXcpFaultPhase = 0U;
+volatile int32_t lastXcpFaultCode = 0;
+volatile uint32_t xcpRecoveryCount = 0U;
 }
 
 static void ModelTask(void *)
@@ -168,6 +122,16 @@ static void ModelTask(void *)
             inputs.In1[1] = attitude.gyro_bias.z;
             inputs.In1[2] = measuredVqfMillisecondsPerSecond;
             break;
+        case ScopeChannelMode::YawBiasZRawGyroZ:
+            inputs.In1[0] = attitude.euler.yaw;
+            inputs.In1[1] = attitude.gyro_bias.z;
+            inputs.In1[2] = attitude.gyro.z;
+            break;
+        case ScopeChannelMode::YawBiasZRest:
+            inputs.In1[0] = attitude.euler.yaw;
+            inputs.In1[1] = attitude.gyro_bias.z;
+            inputs.In1[2] = attitude.rest_detected ? 1.0F : 0.0F;
+            break;
         case ScopeChannelMode::YawPitchVqfLoad:
         default:
             inputs.In1[0] = attitude.euler.yaw;
@@ -189,31 +153,48 @@ static void XcpBackgroundTask(void *)
     const extmodeErrorCode_T argsResult = extmodeParseArgs(0, nullptr);
     if (argsResult != EXTMODE_SUCCESS)
     {
-        SignalXcpFault(1U, argsResult);
+        lastXcpFaultPhase = 1U;
+        lastXcpFaultCode = static_cast<int32_t>(argsResult);
     }
-    const extmodeErrorCode_T initResult = extmodeInit(
-        EXT_IMU_Test_Obj.getRTM()->extModeInfo, &EXT_IMU_Test_Obj.getRTM()->Timing.tFinal);
-    if (initResult != EXTMODE_SUCCESS)
-    {
-        (void)rtIOStreamClose(10);
-        SignalXcpFault(1U, initResult);
-    }
-    xcpInitialized.store(true, std::memory_order_release);
 
     for (;;)
     {
-        const extmodeErrorCode_T result = extmodeBackgroundRun();
-        if (result != EXTMODE_SUCCESS && result != EXTMODE_EMPTY)
+        EXT_IMU_Test_Obj.getRTM()->Timing.tFinal = EXTMODE_SIMULATION_RUN_FOREVER;
+        const extmodeErrorCode_T initResult = extmodeInit(
+            EXT_IMU_Test_Obj.getRTM()->extModeInfo, &EXT_IMU_Test_Obj.getRTM()->Timing.tFinal);
+        if (initResult != EXTMODE_SUCCESS)
         {
-            const extmodeErrorCode_T resetResult = extmodeReset();
+            lastXcpFaultPhase = 1U;
+            lastXcpFaultCode = static_cast<int32_t>(initResult);
+            (void)extmodeReset();
             (void)rtIOStreamClose(10);
-            if (resetResult != EXTMODE_SUCCESS)
-            {
-                SignalXcpFault(3U, resetResult);
-            }
-            SignalXcpFault(2U, result);
+            osDelay(200U);
+            continue;
         }
-        osDelay(1U);
+        xcpInitialized.store(true, std::memory_order_release);
+
+        for (;;)
+        {
+            const extmodeErrorCode_T result = extmodeBackgroundRun();
+            if (result != EXTMODE_SUCCESS && result != EXTMODE_EMPTY)
+            {
+                lastXcpFaultPhase = 2U;
+                lastXcpFaultCode = static_cast<int32_t>(result);
+                xcpInitialized.store(false, std::memory_order_release);
+                osDelay(5U);
+                const extmodeErrorCode_T resetResult = extmodeReset();
+                (void)rtIOStreamClose(10);
+                if (resetResult != EXTMODE_SUCCESS)
+                {
+                    lastXcpFaultPhase = 3U;
+                    lastXcpFaultCode = static_cast<int32_t>(resetResult);
+                }
+                ++xcpRecoveryCount;
+                osDelay(50U);
+                break;
+            }
+            osDelay(1U);
+        }
     }
 }
 

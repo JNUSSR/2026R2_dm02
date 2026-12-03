@@ -140,7 +140,7 @@ int main(void)
   char usart10BootMessage[96];
   const int usart10BootMessageLength = snprintf(
       usart10BootMessage, sizeof(usart10BootMessage),
-      "BOOT: USART10 115200 8N1 XCPDIAG=20261203-VQF6-DMA-01 RSR=0x%08lX\r\n",
+      "BOOT: USART10 921600 8N1 XCPDIAG=20261203-VQF6-921600-02 RSR=0x%08lX\r\n",
       (unsigned long)bootResetFlags);
   if (usart10BootMessageLength > 0)
   {

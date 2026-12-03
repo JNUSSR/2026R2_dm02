@@ -99,8 +99,13 @@ if(MATLAB_ROOT AND EXT_IMU_GENERATED_DIR)
             message(FATAL_ERROR "Missing generated model file: ${EXT_IMU_GENERATED_DIR}/${MODEL_FILE}")
         endif()
     endforeach()
+    file(GLOB EXT_IMU_MODEL_SOURCES CONFIGURE_DEPENDS
+        "${EXT_IMU_GENERATED_DIR}/*.c"
+        "${EXT_IMU_GENERATED_DIR}/*.cpp"
+    )
+    list(FILTER EXT_IMU_MODEL_SOURCES EXCLUDE REGEX "/ert_main\\.(c|cpp)$")
     list(APPEND USER_SOURCES
-        "${EXT_IMU_GENERATED_DIR}/EXT_IMU_Test.cpp"
+        ${EXT_IMU_MODEL_SOURCES}
         "${CMAKE_SOURCE_DIR}/User_File/4_Task/ExternalMode/external_mode_task.cpp"
         "${CMAKE_SOURCE_DIR}/User_File/4_Task/ExternalMode/xcp_platform_custom.cpp"
         "${CMAKE_SOURCE_DIR}/User_File/4_Task/ExternalMode/xcp_rtiostream_uart10.cpp"

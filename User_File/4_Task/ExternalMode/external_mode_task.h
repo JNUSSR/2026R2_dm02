@@ -8,6 +8,8 @@ enum class ScopeChannelMode : uint8_t
     YawPitchVqfLoad,
     YawPitchRoll,
     YawBiasZVqfLoad,
+    YawBiasZRawGyroZ,
+    YawBiasZRest,
 };
 
 void ExternalMode_Task_Init();

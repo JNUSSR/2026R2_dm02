@@ -35,7 +35,14 @@
 #endif
 #else
 #define XCP_MUTEX_DEFINE(lock) osMutexId_t lock
-#define XCP_MUTEX_INIT(lock) ((lock) = osMutexNew(NULL))
+#define XCP_MUTEX_INIT(lock)           \
+    do                                 \
+    {                                  \
+        if ((lock) == NULL)            \
+        {                              \
+            (lock) = osMutexNew(NULL); \
+        }                              \
+    } while (0)
 #define XCP_MUTEX_LOCK(lock) ((void)osMutexAcquire((lock), osWaitForever))
 #define XCP_MUTEX_UNLOCK(lock) ((void)osMutexRelease((lock)))
 #endif
