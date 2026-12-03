@@ -285,6 +285,13 @@ void Chassis_Task_Init(void)
     initialized = true;
 }
 
+void Chassis_Task_DisableForExternalModeTest(void)
+{
+    Chassis_Task_Init();
+    control.Stop(chassis::StopReason::EmergencyStop);
+    ControlCycle();
+}
+
 void Chassis_Task_1ms_Notify(void)
 {
     if (initialized)

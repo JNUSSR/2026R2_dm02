@@ -56,14 +56,20 @@ void Class_Timestamp::TIM_3600s_PeriodElapsedCallback()
  */
 uint64_t Class_Timestamp::Calculate_Timestamp() const
 {
-    // 当前时间
-    uint64_t timestamp;
-    // arr计数
-    uint32_t arr_counter = TIM_Handler->Instance->CNT;
-
-    timestamp = (uint64_t)(TIM_Overflow_Count) * 3600000000ULL + (uint64_t) arr_counter;
-
-    return (timestamp);
+    // Keep the software overflow count and a pending hardware wrap consistent,
+    // including calls from a same-priority ISR before TIM5's IRQ is serviced.
+    const uint32_t interruptMask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t overflows = TIM_Overflow_Count;
+    uint32_t counter = TIM_Handler->Instance->CNT;
+    if ((TIM_Handler->Instance->SR & TIM_SR_UIF) != 0U)
+    {
+        ++overflows;
+        counter = TIM_Handler->Instance->CNT;
+    }
+    const uint64_t period = static_cast<uint64_t>(TIM_Handler->Instance->ARR) + 1ULL;
+    __set_PRIMASK(interruptMask);
+    return static_cast<uint64_t>(overflows) * period + counter;
 }
 
 /**

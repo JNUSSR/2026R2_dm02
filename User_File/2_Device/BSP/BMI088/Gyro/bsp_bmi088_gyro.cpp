@@ -1,177 +1,136 @@
-/**
- * @file bsp_bmi088_gyro.cpp
- * @author yssickjgd (1345578933@qq.com)
- * @brief BMI088组件之陀螺仪
- * @version 0.1
- * @date 2025-08-19 0.1 新建文档
- *
- * @copyright USTC-RoboWalker (c) 2025
- *
- */
-
-/* Includes ------------------------------------------------------------------*/
-
+// Original BMI088 driver by yssickjgd (1345578933@qq.com).
+// Copyright USTC-RoboWalker (c) 2025.
 #include "bsp_bmi088_gyro.h"
 
-/* Private macros ------------------------------------------------------------*/
+#include "1_Middleware/System/Timestamp/sys_timestamp.h"
+#include "main.h"
 
-/* Private types -------------------------------------------------------------*/
+#include <cmath>
+#include <cstddef>
+#include <cstring>
 
-/* Private variables ---------------------------------------------------------*/
+static_assert(offsetof(Struct_BMI088_Gyro_Register, GYRO_BANDWODTH_RW) == 0x10U,
+              "BMI088 GYRO_BANDWIDTH register mapping must match the datasheet");
+static_assert(offsetof(Struct_BMI088_Gyro_Register, GYRO_SOFTRESET_WO) == 0x14U,
+              "BMI088 GYRO_SOFTRESET register mapping must match the datasheet");
 
-/* Private function declarations ---------------------------------------------*/
+constexpr uint8_t Class_BMI088_Gyro::RegisterConfig[Class_BMI088_Gyro::InitInstructionCount][2];
+constexpr Enum_BSP_BMI088_Gyro_Range Class_BMI088_Gyro::Range;
 
-/* Function prototypes -------------------------------------------------------*/
-
-/**
- * @brief 初始化BMI088加速度计
- *
- * @param Heater_Enable 是否使能加热电阻
- */
 void Class_BMI088_Gyro::Init()
 {
-    // 绑定SPI
-    SPI_Manage_Object = &SPI2_Manage_Object;
+    spi_ = &SPI2_Manage_Object;
+    csPort_ = BMI088_GYRO__SPI_CS_GPIO_Port;
+    csPin_ = BMI088_GYRO__SPI_CS_Pin;
 
-    // 绑定片选
-    CS_GPIO_Port = BMI088_GYRO__SPI_CS_GPIO_Port;
-    CS_Pin = BMI088_GYRO__SPI_CS_Pin;
-    Activate_Pin_State = GPIO_PIN_RESET;
-
-    uint8_t res;
-
-    // 检测通信是否正常
-    Register.GYRO_CHIP_ID_RO = 0x00;
-    while (Register.GYRO_CHIP_ID_RO != 0x0f)
+    while (registers_.GYRO_CHIP_ID_RO != 0x0FU)
     {
-        Read_Single_Register(offsetof(Struct_BMI088_Gyro_Register, GYRO_CHIP_ID_RO));
-        Namespace_SYS_Timestamp::Delay_Millisecond(100);
+        (void)ReadRegister(0x00U);
+        Namespace_SYS_Timestamp::Delay_Millisecond(2U);
     }
 
-    // 软重启
-    res = 0xb6;
-    Write_Single_Register(offsetof(Struct_BMI088_Gyro_Register, GYRO_SOFTRESET_WO), &res);
-    Namespace_SYS_Timestamp::Delay_Millisecond(100);
+    (void)WriteRegister(0x14U, 0xB6U);
+    Namespace_SYS_Timestamp::Delay_Millisecond(100U);
 
-    // 检测通信是否正常
-    Register.GYRO_CHIP_ID_RO = 0x00;
-    while (Register.GYRO_CHIP_ID_RO != 0x0f)
+    registers_.GYRO_CHIP_ID_RO = 0U;
+    while (registers_.GYRO_CHIP_ID_RO != 0x0FU)
     {
-        Read_Single_Register(offsetof(Struct_BMI088_Gyro_Register, GYRO_CHIP_ID_RO));
-        Namespace_SYS_Timestamp::Delay_Millisecond(100);
+        (void)ReadRegister(0x00U);
+        Namespace_SYS_Timestamp::Delay_Millisecond(2U);
     }
 
-    for (uint8_t i = 0; i < BMI088_GYRO_INIT_INSTRUCTION_NUM; i++)
+    for (uint8_t i = 0U; i < InitInstructionCount; ++i)
     {
-        ((uint8_t *) (&Register))[BMI088_GYRO_REGISTER_CONFIG[i][0]] = 0x00;
-        while (((uint8_t *) (&Register))[BMI088_GYRO_REGISTER_CONFIG[i][0]] != BMI088_GYRO_REGISTER_CONFIG[i][1])
+        uint8_t value = 0U;
+        do
         {
-            // 写入寄存器
-            Write_Single_Register(BMI088_GYRO_REGISTER_CONFIG[i][0], &BMI088_GYRO_REGISTER_CONFIG[i][1]);
-            Namespace_SYS_Timestamp::Delay_Millisecond(100);
-
-            // 读取寄存器
-            Read_Single_Register(BMI088_GYRO_REGISTER_CONFIG[i][0]);
-            Namespace_SYS_Timestamp::Delay_Millisecond(100);
-        }
+            (void)WriteRegister(RegisterConfig[i][0], RegisterConfig[i][1]);
+            Namespace_SYS_Timestamp::Delay_Millisecond(10U);
+            (void)ReadRegister(RegisterConfig[i][0]);
+            Namespace_SYS_Timestamp::Delay_Millisecond(2U);
+            value = reinterpret_cast<const uint8_t *>(&registers_)[RegisterConfig[i][0]];
+        } while (value != RegisterConfig[i][1]);
     }
 
-    // 预读取一次陀螺仪数据
-    Read_Multi_Register(offsetof(Struct_BMI088_Gyro_Register, RATE_X_RO), 6);
-    Namespace_SYS_Timestamp::Delay_Millisecond(100);
+    ReadRegisters(0x02U, 6U);
+    Namespace_SYS_Timestamp::Delay_Millisecond(2U);
 }
 
-/**
- * @brief SPI接收回调函数, 处理加速度计数据
- *
- */
-void Class_BMI088_Gyro::SPI_RxCallback()
+void Class_BMI088_Gyro::SPI_RxCpltCallback(const uint8_t *tx,
+                                            const uint8_t *rx,
+                                            uint16_t txLength,
+                                            uint16_t rxLength)
 {
-    uint8_t spi_init_address = SPI_Manage_Object->Tx_Buffer[0] & ~BMI088_GYRO_READ_MASK;
-
-    memcpy((uint8_t *) (&Register) + spi_init_address, &SPI_Manage_Object->Rx_Buffer[1], SPI_Manage_Object->Rx_Buffer_Length);
-
-    // 处理数据
-    if (spi_init_address == offsetof(Struct_BMI088_Gyro_Register, RATE_X_RO))
+    if (tx == nullptr || rx == nullptr || txLength == 0U || rxLength == 0U)
     {
-        // 读取陀螺仪数据完成
+        return;
+    }
 
-        Vector_Raw_Gyro[0][0] = (float) (Register.RATE_X_RO) / 32768.0f * (1 << (4 - BMI088_GYRO_RANGE)) * 125.0f * BASIC_MATH_DEG_TO_RAD;
-        Vector_Raw_Gyro[1][0] = (float) (Register.RATE_Y_RO) / 32768.0f * (1 << (4 - BMI088_GYRO_RANGE)) * 125.0f * BASIC_MATH_DEG_TO_RAD;
-        Vector_Raw_Gyro[2][0] = (float) (Register.RATE_Z_RO) / 32768.0f * (1 << (4 - BMI088_GYRO_RANGE)) * 125.0f * BASIC_MATH_DEG_TO_RAD;
+    const uint8_t address = static_cast<uint8_t>(tx[0] & ~ReadMask);
+    if (address >= sizeof(registers_))
+    {
+        return;
+    }
+    const uint16_t dataOffset = static_cast<uint16_t>(txLength);
+    const uint16_t copyLength = static_cast<uint16_t>(
+        (address + rxLength <= sizeof(registers_)) ? rxLength : sizeof(registers_) - address);
+    if (copyLength > 0U)
+    {
+        std::memcpy(reinterpret_cast<uint8_t *>(&registers_) + address,
+                    rx + dataOffset, copyLength);
+    }
 
-        if (Basic_Math_Is_Invalid_Float(Vector_Raw_Gyro[0][0]) || Basic_Math_Is_Invalid_Float(Vector_Raw_Gyro[1][0]) || Basic_Math_Is_Invalid_Float(Vector_Raw_Gyro[2][0]))
-        {
-            Valid_Flag = false;
-        }
-        else
-        {
-            Valid_Flag = true;
-        }
+    if (address == 0x02U && rxLength >= 6U)
+    {
+        const float scale = static_cast<float>(1U << (4U - static_cast<uint8_t>(Range))) *
+                            125.0f * 0.017453292519943295f / 32768.0f;
+        rawGyro_[0] = static_cast<float>(registers_.RATE_X_RO) * scale;
+        rawGyro_[1] = static_cast<float>(registers_.RATE_Y_RO) * scale;
+        rawGyro_[2] = static_cast<float>(registers_.RATE_Z_RO) * scale;
+        valid_ = std::isfinite(rawGyro_[0]) && std::isfinite(rawGyro_[1]) &&
+                 std::isfinite(rawGyro_[2]);
     }
 }
 
-/**
- * @brief TIM定时器中断回调函数, 100us周期
- *
- */
-void Class_BMI088_Gyro::SPI_Request_Gyro()
+uint8_t Class_BMI088_Gyro::SPI_Request_Gyro()
 {
-    // 读取陀螺仪数据
-    Read_Multi_Register(offsetof(Struct_BMI088_Gyro_Register, RATE_X_RO), 6);
+    valid_ = false;
+    return ReadRegisters(0x02U, 6U);
 }
 
-/**
- * @brief 读取单个寄存器, 数据不会立即返回, 而是在SPI接收回调函数中处理
- *
- * @param Register_Address 寄存器地址
- */
-void Class_BMI088_Gyro::Read_Single_Register(const uint8_t &Register_Address) const
+void Class_BMI088_Gyro::Get_Raw_Gyro(float out[3]) const
 {
-    SPI_Manage_Object->Tx_Buffer[0] = Register_Address | BMI088_GYRO_READ_MASK;
-
-    SPI_Transmit_Receive_Data(SPI_Manage_Object->SPI_Handler, CS_GPIO_Port, CS_Pin, Activate_Pin_State, 1, 1);
+    if (out != nullptr)
+    {
+        out[0] = rawGyro_[0];
+        out[1] = rawGyro_[1];
+        out[2] = rawGyro_[2];
+    }
 }
 
-/** * @brief 读取多个寄存器, 数据不会立即返回, 而是在SPI接收回调函数中处理
- *
- * @param Register_Address 寄存器地址
- * @param Rx_Length 接收数据长度
- */
-void Class_BMI088_Gyro::Read_Multi_Register(const uint8_t &Register_Address, const uint32_t &Rx_Length) const
+bool Class_BMI088_Gyro::Get_Valid_Flag() const
 {
-    SPI_Manage_Object->Tx_Buffer[0] = Register_Address | BMI088_GYRO_READ_MASK;
-
-    SPI_Transmit_Receive_Data(SPI_Manage_Object->SPI_Handler, CS_GPIO_Port, CS_Pin, Activate_Pin_State, 1, Rx_Length);
+    return valid_;
 }
 
-/**
- * @brief 写入单个寄存器
- *
- * @param Register_Address 寄存器地址
- * @param Tx_Data_Buffer 发送数据缓冲区
- */
-void Class_BMI088_Gyro::Write_Single_Register(const uint8_t &Register_Address, const uint8_t *Tx_Data_Buffer) const
+uint8_t Class_BMI088_Gyro::ReadRegister(uint8_t address) const
 {
-    SPI_Manage_Object->Tx_Buffer[0] = Register_Address;
-    SPI_Manage_Object->Tx_Buffer[1] = Tx_Data_Buffer[0];
-
-    SPI_Transmit_Data(SPI_Manage_Object->SPI_Handler, CS_GPIO_Port, CS_Pin, Activate_Pin_State, 2);
+    spi_->Tx_Buffer[0] = static_cast<uint8_t>(address | ReadMask);
+    return SPI_Transmit_Receive_Data(spi_->SPI_Handler, csPort_, csPin_,
+                                     GPIO_PIN_RESET, 1U, 1U);
 }
 
-/**
- * @brief 写入多个寄存器
- *
- * @param Register_Address 寄存器地址
- * @param Tx_Data_Buffer 发送数据缓冲区
- * @param Tx_Length 发送数据长度
- */
-void Class_BMI088_Gyro::Write_Multi_Register(const uint8_t &Register_Address, const uint8_t *Tx_Data_Buffer, const uint32_t &Tx_Length) const
+uint8_t Class_BMI088_Gyro::ReadRegisters(uint8_t address, uint16_t length) const
 {
-    SPI_Manage_Object->Tx_Buffer[0] = Register_Address;
-    memcpy(&SPI_Manage_Object->Tx_Buffer[1], Tx_Data_Buffer, Tx_Length);
-
-    SPI_Transmit_Data(SPI_Manage_Object->SPI_Handler, CS_GPIO_Port, CS_Pin, Activate_Pin_State, Tx_Length);
+    spi_->Tx_Buffer[0] = static_cast<uint8_t>(address | ReadMask);
+    return SPI_Transmit_Receive_Data(spi_->SPI_Handler, csPort_, csPin_,
+                                    GPIO_PIN_RESET, 1U, length);
 }
 
-/************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/
+uint8_t Class_BMI088_Gyro::WriteRegister(uint8_t address, uint8_t value) const
+{
+    spi_->Tx_Buffer[0] = address;
+    spi_->Tx_Buffer[1] = value;
+    return SPI_Transmit_Data(spi_->SPI_Handler, csPort_, csPin_,
+                             GPIO_PIN_RESET, 2U);
+}

@@ -1,481 +1,462 @@
-/**
- * @file bsp_bmi088.cpp
- * @author yssickjgd (1345578933@qq.com)
- * @brief BMI088组件之加速度计, 内含加热电阻
- * @version 0.1
- * @date 2025-08-26 0.1 新建文档
- *
- * @copyright USTC-RoboWalker (c) 2025
- *
- */
-
-/* Includes ------------------------------------------------------------------*/
-
+// Original BMI088 integration by yssickjgd (1345578933@qq.com).
+// Copyright USTC-RoboWalker (c) 2025.
 #include "bsp_bmi088.h"
 
-/* Private macros ------------------------------------------------------------*/
+#include "FreeRTOS.h"
+#include "task.h"
+#include "cmsis_os2.h"
+#include "main.h"
+#include "spi.h"
+#include "1_Middleware/System/Timestamp/sys_timestamp.h"
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+#include "4_Task/ExternalMode/external_mode_task.h"
+#endif
 
-/* Private types -------------------------------------------------------------*/
-
-/* Private variables ---------------------------------------------------------*/
+#include <algorithm>
 
 Class_BMI088 BSP_BMI088;
 
-/* Private function declarations ---------------------------------------------*/
+namespace
+{
+constexpr uint32_t NotifyAll = 0xFFFFFFFFU;
+StaticTask_t vqfTaskControlBlock;
+StackType_t vqfTaskStack[2048U];
+}
 
-/* Function prototypes -------------------------------------------------------*/
-
-/**
- * @brief 初始化BMI088
- *
- */
 void Class_BMI088::Init()
 {
-    SPI_Manage_Object = &SPI2_Manage_Object;
+    initializingDevice_ = Transfer::Accel;
+    accel_.Init();
+    initializingDevice_ = Transfer::Gyro;
+    gyro_.Init();
+    initializingDevice_ = Transfer::None;
 
-    BMI088_Accel.Init(false);
-    BMI088_Gyro.Init();
-
-    // 欧拉角需要辅助初始化EKF, 第一次初始化默认Yaw是0
-    Vector_Euler_Angle[0][0] = 0.0f;
-
-    Init_Finished_Flag = true;
+    published_ = {};
+    published_.quat.w = 1.0f;
+    initialized_ = true;
 }
 
-/**
- * @brief SPI接收完成回调函数
- *
- */
-void Class_BMI088::SPI_RxCpltCallback()
+void Class_BMI088::Start_VQF_Task()
 {
-    if (SPI_Manage_Object->Activate_GPIOx == BMI088_ACCEL__SPI_CS_GPIO_Port && SPI_Manage_Object->Activate_GPIO_Pin == BMI088_ACCEL__SPI_CS_Pin)
+    if (vqfTaskHandle_ == nullptr)
     {
-        BMI088_Accel.SPI_RxCpltCallback();
-
-        if (Init_Finished_Flag)
-        {
-            if (SPI_Manage_Object->Rx_Buffer_Length == 6)
+        vqfTaskHandle_ = xTaskCreateStatic(
+            [](void *argument)
             {
-                Accel_Transfering_Flag = false;
-                Accel_Update_Flag = true;
-                Accel_Update_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-            }
-            else if (SPI_Manage_Object->Rx_Buffer_Length == 2)
-            {
-                Temperature_Transfering_Flag = false;
-            }
-        }
-    }
-    else if (SPI_Manage_Object->Activate_GPIOx == BMI088_GYRO__SPI_CS_GPIO_Port && SPI_Manage_Object->Activate_GPIO_Pin == BMI088_GYRO__SPI_CS_Pin)
-    {
-        BMI088_Gyro.SPI_RxCallback();
-
-        if (Init_Finished_Flag)
+                static_cast<Class_BMI088 *>(argument)->VQF_Task();
+            },
+            "BMI088_VQF",
+            VQF_TASK_STACK_DEPTH,
+            this,
+            static_cast<UBaseType_t>(osPriorityAboveNormal4),
+            vqfTaskStack,
+            &vqfTaskControlBlock);
+        if (vqfTaskHandle_ == nullptr)
         {
-            Gyro_Transfering_Flag = false;
-            Gyro_Update_Flag = true;
-            Gyro_Update_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
+            Error_Handler();
         }
     }
 }
 
-/**
- * @brief EXTI中断回调函数
- *
- * @param GPIO_Pin 中断引脚
- */
-void Class_BMI088::EXTI_Flag_Callback(uint16_t GPIO_Pin)
+void Class_BMI088::SPI_RxCpltCallback(uint8_t *tx,
+                                      uint8_t *rx,
+                                      uint16_t txLength,
+                                      uint16_t rxLength)
 {
-    if (GPIO_Pin == BMI088_ACCEL__INTERRUPT_Pin)
+    const Transfer transfer = activeTransfer_;
+    if (!initialized_)
     {
-        Accel_Ready_Flag = true;
-        Accel_Ready_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
+        if (initializingDevice_ == Transfer::Accel)
+        {
+            accel_.SPI_RxCpltCallback(tx, rx, txLength, rxLength);
+        }
+        else if (initializingDevice_ == Transfer::Gyro)
+        {
+            gyro_.SPI_RxCpltCallback(tx, rx, txLength, rxLength);
+        }
+        return;
     }
-    else if (GPIO_Pin == BMI088_GYRO__INTERRUPT_Pin)
+    if (transfer == Transfer::None || recoveryPending_)
     {
-        Gyro_Ready_Flag = true;
-        Gyro_Ready_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-    }
-}
-
-/**
- * @brief 定时器周期中断回调函数
- *
- */
-void Class_BMI088::TIM_128ms_Calculate_PeriodElapsedCallback()
-{
-    Temperature_Ready_Flag = true;
-    BMI088_Accel.TIM_128ms_Heater_PID_PeriodElapsedCallback();
-}
-
-/**
- * @brief 定时器周期中断回调函数
- *
- */
-void Class_BMI088::TIM_125us_Calculate_PeriodElapsedCallback()
-{
-    EKF_Now_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-
-    Vector_Original_Accel = BMI088_Accel.Get_Raw_Accel();
-    Vector_Original_Gyro = BMI088_Gyro.Get_Raw_Gyro();
-
-    // 角速度合法则保存, 不合法则使用上次的数据
-    if (!BMI088_Gyro.Get_Valid_Flag())
-    {
-        Vector_Original_Gyro = Vector_Pre_Original_Gyro;
-    }
-
-    // 如果加热电阻使能, 则进行零偏修正
-    if (BMI088_Accel.Get_Heater_Enable())
-    {
-        Vector_Original_Accel = (Class_Matrix_f32<3, 3>(ACCEL_AFFINE_DATA) * Vector_Original_Accel / GRAVITY_ACCELERATION + Class_Matrix_f32<3, 1>(ACCEL_BIAS_DATA)) * GRAVITY_ACCELERATION;
-
-        Vector_Original_Gyro = Vector_Original_Gyro + Class_Matrix_f32<3, 1>(GYRO_ZERO_OFFSET);
-    }
-
-    // 加速度计归一化数据
-    Vector_Normalized_Accel = Vector_Original_Accel.Get_Normalization();
-
-
-    // EKF初始化与计算
-    if (!EKF_Init_Finished_Flag && Accel_Update_Flag && BMI088_Accel.Get_Valid_Flag())
-    {
-        // EKF相关变量与函数
-
-        // 过程噪声协方差矩阵
-        float array_q[9] = {0.865f, 0.0f, 0.0f, 0.0f, 0.975f, 0.0f, 0.0f, 0.0f, 1.077f};
-        Class_Matrix_f32<3, 3> matrix_q(array_q);
-        // 测量噪声协方差矩阵
-        float array_r[9] = {0.0446f, 0.0f, 0.0f, 0.0f, 0.0476f, 0.0f, 0.0f, 0.0f, 0.0537f};
-        Class_Matrix_f32<3, 3> matrix_r(array_r);
-        // 初始状态协方差矩阵
-        Class_Matrix_f32<4, 4> matrix_p = Namespace_ALG_Matrix::Identity<4, 4>();
-        // 初始状态向量
-        Class_Matrix_f32<4, 1> vector_x;
-        float half_yaw = Vector_Euler_Angle[0][0] * 0.5f;
-        float half_roll = atan2f(Vector_Normalized_Accel[1][0], Vector_Normalized_Accel[2][0]) * 0.5f;
-        float half_pitch = asinf(-Vector_Normalized_Accel[0][0]) * 0.5f;
-        float cy = cosf(half_yaw);
-        float sy = sinf(half_yaw);
-        float cp = cosf(half_pitch);
-        float sp = sinf(half_pitch);
-        float cr = cosf(half_roll);
-        float sr = sinf(half_roll);
-        vector_x[0][0] = cy * cp * cr + sy * sp * sr;
-        vector_x[1][0] = cy * cp * sr - sy * sp * cr;
-        vector_x[2][0] = sy * cp * sr + cy * sp * cr;
-        vector_x[3][0] = sy * cp * cr - cy * sp * sr;
-        vector_x = vector_x.Get_Normalization();
-
-        EKF_Quaternion.Init(matrix_q, matrix_r, matrix_p, vector_x);
-
-        EKF_Quaternion.Config_Nonlinear_State_Model(EKF_Function_F, EKF_Function_Jacobian_F_X, EKF_Function_Jacobian_F_W);
-        EKF_Quaternion.Config_Nonlinear_Measurement_Model(EKF_Function_H, EKF_Function_Jacobian_H_X, EKF_Function_Jacobian_H_V);
-
-        EKF_Init_Finished_Flag = true;
-        Accel_Update_Flag = false;
-        EKF_Pre_Timestamp = EKF_Now_Timestamp;
-
         return;
     }
 
-    if (EKF_Init_Finished_Flag)
+    Struct_BMI088_Sample sample{};
+    sample.timestamp_us = activeTransferTimestamp_;
+    if (transfer == Transfer::Accel)
     {
-        // 设置时间差
-        D_T = (EKF_Now_Timestamp - EKF_Pre_Timestamp) / 1000000.0f;
-        // 若时间差不合法, 则重新初始化EKF
-        if (D_T <= 0.0f || D_T > D_T_TIMEOUT_THRESHOLD)
+        accel_.SPI_RxCpltCallback(tx, rx, txLength, rxLength);
+        accel_.Get_Raw_Accel(sample.value);
+        sample.valid = accel_.Get_Valid_Flag();
+        if (!accelQueue_.Push(sample))
         {
-            EKF_Init_Finished_Flag = false;
+            ++queueDropCount_;
+        }
+    }
+    else
+    {
+        gyro_.SPI_RxCpltCallback(tx, rx, txLength, rxLength);
+        gyro_.Get_Raw_Gyro(sample.value);
+        sample.valid = gyro_.Get_Valid_Flag();
+        if (!gyroQueue_.Push(sample))
+        {
+            ++queueDropCount_;
+        }
+    }
+
+    activeTransfer_ = Transfer::None;
+    StartPendingTransferFromIsr();
+    NotifyFromIsr(NOTIFY_DATA_READY | (recoveryPending_ ? NOTIFY_RECOVERY : 0U));
+}
+
+void Class_BMI088::EXTI_Flag_Callback(uint16_t gpioPin)
+{
+    if (!runtimeStarted_)
+    {
+        return;
+    }
+    const uint64_t timestamp = SYS_Timestamp.Get_Now_Microsecond();
+    if (gpioPin == BMI088_ACCEL__INTERRUPT_Pin)
+    {
+        if (activeTransfer_ == Transfer::None && !recoveryPending_)
+        {
+            StartTransferFromIsr(Transfer::Accel, timestamp);
+        }
+        else
+        {
+            if (accelReady_)
+            {
+                ++readyOverrunCount_;
+            }
+            accelReady_ = true;
+            accelReadyTimestamp_ = timestamp;
+        }
+    }
+    else if (gpioPin == BMI088_GYRO__INTERRUPT_Pin)
+    {
+        if (activeTransfer_ == Transfer::None && !recoveryPending_)
+        {
+            StartTransferFromIsr(Transfer::Gyro, timestamp);
+        }
+        else
+        {
+            if (gyroReady_)
+            {
+                ++readyOverrunCount_;
+            }
+            gyroReady_ = true;
+            gyroReadyTimestamp_ = timestamp;
+        }
+    }
+    if (recoveryPending_)
+    {
+        NotifyFromIsr(NOTIFY_RECOVERY);
+    }
+}
+
+void Class_BMI088::TIM_1ms_Watchdog_Callback()
+{
+    if (!runtimeStarted_ || activeTransfer_ == Transfer::None || recoveryPending_)
+    {
+        return;
+    }
+
+    const uint64_t now = SYS_Timestamp.Get_Now_Microsecond();
+    if (now - activeTransferStartTimestamp_ >= TRANSFER_TIMEOUT_US)
+    {
+        recoveryPending_ = true;
+        NotifyFromIsr(NOTIFY_RECOVERY);
+    }
+}
+
+Struct_BMI088_Quat Class_BMI088::Get_Quaternion() const
+{
+    Struct_BMI088_Attitude snapshot;
+    taskENTER_CRITICAL();
+    snapshot = published_;
+    taskEXIT_CRITICAL();
+    return snapshot.quat;
+}
+
+Struct_BMI088_Euler Class_BMI088::Get_Euler_Angle() const
+{
+    const Struct_BMI088_Quat quat = Get_Quaternion();
+    const float q[4] = {quat.w, quat.x, quat.y, quat.z};
+    Struct_BMI088_Euler result{};
+    Class_Filter_VQF::quatToEulerZYX(q, result.yaw, result.pitch, result.roll);
+    return result;
+}
+
+Struct_BMI088_Attitude Class_BMI088::Get_Attitude() const
+{
+    Struct_BMI088_Attitude result;
+    taskENTER_CRITICAL();
+    result = published_;
+    taskEXIT_CRITICAL();
+    const float q[4] = {result.quat.w, result.quat.x, result.quat.y, result.quat.z};
+    Class_Filter_VQF::quatToEulerZYX(q, result.euler.yaw,
+                                     result.euler.pitch, result.euler.roll);
+    return result;
+}
+
+Struct_BMI088_Vec3 Class_BMI088::Get_Original_Accel() const
+{
+    Struct_BMI088_Vec3 result;
+    taskENTER_CRITICAL();
+    result = originalAccel_;
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+Struct_BMI088_Vec3 Class_BMI088::Get_Original_Gyro() const
+{
+    Struct_BMI088_Vec3 result;
+    taskENTER_CRITICAL();
+    result = originalGyro_;
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+uint32_t Class_BMI088::Get_Overrun_Count() const
+{
+    uint32_t result;
+    taskENTER_CRITICAL();
+    result = readyOverrunCount_ + queueDropCount_;
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+uint32_t Class_BMI088::Get_Recovery_Count() const
+{
+    uint32_t result;
+    taskENTER_CRITICAL();
+    result = recoveryCount_;
+    taskEXIT_CRITICAL();
+    return result;
+}
+
+uint32_t Class_BMI088::Get_Ready_Overrun_Count() const
+{
+    return readyOverrunCount_;
+}
+
+uint32_t Class_BMI088::Get_Queue_Drop_Count() const
+{
+    return queueDropCount_;
+}
+
+uint32_t Class_BMI088::Get_SPI_Error_Count() const
+{
+    return spiErrorCount_;
+}
+
+void Class_BMI088::VQF_Task()
+{
+    // No ISR may use FreeRTOS before the scheduler has started this task.
+    // Prime both devices in case DRDY was already asserted before this point.
+    taskENTER_CRITICAL();
+    runtimeStarted_ = true;
+    const uint64_t timestamp = SYS_Timestamp.Get_Now_Microsecond();
+    accelReady_ = true;
+    gyroReady_ = true;
+    accelReadyTimestamp_ = timestamp;
+    gyroReadyTimestamp_ = timestamp;
+    StartPendingTransferFromIsr();
+    taskEXIT_CRITICAL();
+    for (;;)
+    {
+        uint32_t notification = 0U;
+        const TickType_t timeout = recoveryPending_ ? pdMS_TO_TICKS(10U) : portMAX_DELAY;
+        (void)xTaskNotifyWait(0U, NotifyAll, &notification, timeout);
+        if (recoveryPending_)
+        {
+            RecoverSpiFromTask();
+        }
+        if ((notification & NOTIFY_DATA_READY) != 0U)
+        {
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+            const uint32_t startCycles = DWT->CYCCNT;
+#endif
+            ProcessQueuedSamples();
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+            ExternalMode_RecordVqfCycles(
+                static_cast<uint32_t>(DWT->CYCCNT - startCycles));
+#endif
+        }
+    }
+}
+
+void Class_BMI088::ProcessQueuedSamples()
+{
+    Struct_BMI088_Sample accelSample{};
+    Struct_BMI088_Sample gyroSample{};
+    uint64_t newestTimestamp = 0U;
+    bool stateChanged = false;
+
+    for (;;)
+    {
+        const bool haveAccel = accelQueue_.Peek(accelSample);
+        const bool haveGyro = gyroQueue_.Peek(gyroSample);
+        if (!haveAccel && !haveGyro)
+        {
+            break;
+        }
+
+        Struct_BMI088_Sample sample{};
+        const bool takeAccel = haveAccel &&
+            (!haveGyro || accelSample.timestamp_us < gyroSample.timestamp_us);
+        if (takeAccel)
+        {
+            (void)accelQueue_.Pop(sample);
+            if (sample.valid)
+            {
+                (void)vqf_.updateAcc(sample.value);
+                taskENTER_CRITICAL();
+                originalAccel_ = {sample.value[0], sample.value[1], sample.value[2]};
+                taskEXIT_CRITICAL();
+                stateChanged = true;
+            }
+        }
+        else
+        {
+            (void)gyroQueue_.Pop(sample);
+            if (sample.valid)
+            {
+                (void)vqf_.updateGyr(sample.value);
+                taskENTER_CRITICAL();
+                originalGyro_ = {sample.value[0], sample.value[1], sample.value[2]};
+                taskEXIT_CRITICAL();
+                stateChanged = true;
+            }
+        }
+        newestTimestamp = std::max(newestTimestamp, sample.timestamp_us);
+    }
+
+    if (stateChanged)
+    {
+        PublishState(newestTimestamp);
+    }
+}
+
+void Class_BMI088::PublishState(uint64_t timestampUs)
+{
+    float quaternion[4];
+    float bias[3];
+    vqf_.getQuat6D(quaternion);
+    vqf_.getBiasEstimate(bias);
+
+    Struct_BMI088_Attitude next{};
+    next.quat = {quaternion[0], quaternion[1], quaternion[2], quaternion[3]};
+    next.gyro_bias = {bias[0], bias[1], bias[2]};
+    next.rest_detected = vqf_.getRestDetected();
+    next.timestamp_us = timestampUs;
+
+    taskENTER_CRITICAL();
+    next.accel = originalAccel_;
+    next.gyro = originalGyro_;
+    published_ = next;
+    taskEXIT_CRITICAL();
+}
+
+void Class_BMI088::StartTransferFromIsr(Transfer transfer, uint64_t timestampUs)
+{
+    if (activeTransfer_ != Transfer::None || recoveryPending_)
+    {
+        return;
+    }
+    activeTransfer_ = transfer;
+    activeTransferTimestamp_ = timestampUs;
+    activeTransferStartTimestamp_ = SYS_Timestamp.Get_Now_Microsecond();
+    const uint8_t status = (transfer == Transfer::Accel)
+        ? accel_.SPI_Request_Accel() : gyro_.SPI_Request_Gyro();
+    if (status == HAL_OK)
+    {
+        return;
+    }
+
+    ++spiErrorCount_;
+    recoveryPending_ = true;
+}
+
+void Class_BMI088::StartPendingTransferFromIsr()
+{
+    if (recoveryPending_ || activeTransfer_ != Transfer::None || (!accelReady_ && !gyroReady_))
+    {
+        return;
+    }
+
+    const bool takeAccel = accelReady_ &&
+        (!gyroReady_ || accelReadyTimestamp_ <= gyroReadyTimestamp_);
+    if (takeAccel)
+    {
+        const uint64_t timestamp = accelReadyTimestamp_;
+        accelReady_ = false;
+        StartTransferFromIsr(Transfer::Accel, timestamp);
+    }
+    else
+    {
+        const uint64_t timestamp = gyroReadyTimestamp_;
+        gyroReady_ = false;
+        StartTransferFromIsr(Transfer::Gyro, timestamp);
+    }
+}
+
+void Class_BMI088::RecoverSpiFromTask()
+{
+    // EXTI may keep recording pending DRDYs, but recoveryPending_ prevents DMA starts.
+    // SPI/DMA callbacks are excluded until HAL and the shared buffers are consistent.
+    taskENTER_CRITICAL();
+    recoveryPending_ = true;
+    HAL_NVIC_DisableIRQ(DMA2_Stream3_IRQn);
+    HAL_NVIC_DisableIRQ(DMA2_Stream4_IRQn);
+    HAL_NVIC_DisableIRQ(SPI2_IRQn);
+    taskEXIT_CRITICAL();
+
+    const HAL_StatusTypeDef status = HAL_SPI_Abort(&hspi2);
+    HAL_GPIO_WritePin(BMI088_ACCEL__SPI_CS_GPIO_Port,
+                      BMI088_ACCEL__SPI_CS_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(BMI088_GYRO__SPI_CS_GPIO_Port,
+                      BMI088_GYRO__SPI_CS_Pin, GPIO_PIN_SET);
+    if (status != HAL_OK)
+    {
+        ++spiErrorCount_;
+        // A failed abort can leave hardware state inconsistent. Reinitialize in
+        // task context, with the interrupt producers still gated.
+        (void)HAL_SPI_DeInit(&hspi2);
+        __HAL_RCC_SPI2_FORCE_RESET();
+        __HAL_RCC_SPI2_RELEASE_RESET();
+        if (HAL_SPI_Init(&hspi2) != HAL_OK)
+        {
+            ++spiErrorCount_;
             return;
         }
-        EKF_Quaternion.Set_D_T(D_T);
-
-        // EKF预测
-        EKF_Quaternion.Vector_U = Vector_Original_Gyro;
-        EKF_Quaternion.TIM_Predict_PeriodElapsedCallback();
-
-        // EKF更新
-        if (Accel_Update_Flag && BMI088_Accel.Get_Valid_Flag())
-        {
-            Accel_Chi_Square_Calculate();
-            if (Accel_Chi_Square_Loss <= ACCEL_CHI_SQUARE_TEST_THRESHOLD)
-            {
-                // 卡方检验通过, 更新
-                EKF_Quaternion.Vector_Z = Vector_Normalized_Accel;
-                EKF_Quaternion.TIM_Update_PeriodElapsedCallback();
-            }
-            // 加速度已利用过, 清除标志
-            Accel_Update_Flag = false;
-        }
-
-        // x归一化, 按理来说这也算模型的一部分, 应当放到系统函数F中, 且需要更新Jacobi矩阵
-        // 然而实测发现是否更新对性能影响不算太大, 更新反而占用了计算时间
-        EKF_Quaternion.Vector_X = EKF_Quaternion.Vector_X.Get_Normalization();
-
-        // 数据输出
-
-        // 获取四元数
-        Quarternion = EKF_Quaternion.Vector_X;
-
-        // 输出姿态相关变量
-        Vector_Euler_Angle = Quarternion.Get_Euler_Angle();
-        Matrix_Rotation = Quarternion.Get_Rotation_Matrix();
-        Vector_Axis_Angle = Quarternion.Get_Axis_Angle();
-
-        // 机体坐标系下的重力加速度
-        Class_Matrix_f32<3, 1> vector_gravity_body = Matrix_Rotation.Get_Transpose() * (-Namespace_ALG_Matrix::Axis_Z_3d() * GRAVITY_ACCELERATION);
-
-        // 输出运动学相关变量
-        Vector_Accel_Body = Vector_Original_Accel + vector_gravity_body;
-        Vector_Accel = Matrix_Rotation * Vector_Accel_Body;
-        Vector_Gyro_Body = Vector_Original_Gyro;
-        Vector_Gyro = Matrix_Rotation * Vector_Gyro_Body;
-
-        Calculating_Time = SYS_Timestamp.Get_Now_Microsecond() - EKF_Now_Timestamp;
-
-        if (BMI088_Gyro.Get_Valid_Flag())
-        {
-            Vector_Pre_Original_Gyro = Vector_Original_Gyro;
-        }
-        EKF_Pre_Timestamp = EKF_Now_Timestamp;
     }
+    taskENTER_CRITICAL();
+    SPI2_Manage_Object.Activate_GPIOx = nullptr;
+    SPI2_Manage_Object.Rx_Buffer_Length = 0U;
+    SPI2_Manage_Object.Tx_Buffer_Length = 0U;
+    activeTransfer_ = Transfer::None;
+    recoveryPending_ = false;
+    ++recoveryCount_;
+    HAL_NVIC_ClearPendingIRQ(DMA2_Stream3_IRQn);
+    HAL_NVIC_ClearPendingIRQ(DMA2_Stream4_IRQn);
+    HAL_NVIC_ClearPendingIRQ(SPI2_IRQn);
+    HAL_NVIC_EnableIRQ(SPI2_IRQn);
+    HAL_NVIC_EnableIRQ(DMA2_Stream4_IRQn);
+    HAL_NVIC_EnableIRQ(DMA2_Stream3_IRQn);
+    // This start runs under the same priority-5 exclusion as the ISR path.
+    // StartPendingTransferFromIsr itself makes no RTOS calls.
+    StartPendingTransferFromIsr();
+    taskEXIT_CRITICAL();
 }
 
-/**
- * @brief 定时器周期中断回调函数
- *
- */
-void Class_BMI088::TIM_10us_Calculate_PeriodElapsedCallback()
+void Class_BMI088::NotifyFromIsr(uint32_t bits)
 {
-    if (Init_Finished_Flag && Accel_Ready_Flag && !Accel_Transfering_Flag && !Gyro_Transfering_Flag && !Temperature_Transfering_Flag)
+    if (vqfTaskHandle_ != nullptr)
     {
-        // 数据准备好, 读取加速度计
-        Accel_Transfering_Flag = true;
-        Accel_Transfering_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-        BMI088_Accel.SPI_Request_Accel();
-        Accel_Ready_Flag = false;
-        return;
-    }
-
-    if (Init_Finished_Flag && Gyro_Ready_Flag && !Accel_Transfering_Flag && !Gyro_Transfering_Flag && !Temperature_Transfering_Flag)
-    {
-        // 数据准备好, 读取陀螺仪
-        Gyro_Transfering_Flag = true;
-        Gyro_Transfering_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-        BMI088_Gyro.SPI_Request_Gyro();
-        Gyro_Ready_Flag = false;
-        return;
-    }
-
-    if (Init_Finished_Flag && Temperature_Ready_Flag && !Accel_Transfering_Flag && !Gyro_Transfering_Flag && !Temperature_Transfering_Flag)
-    {
-        // 温度准备好, 读取温度
-        Temperature_Transfering_Flag = true;
-        Temperature_Transfering_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-        BMI088_Accel.SPI_Request_Temperature();
-        Temperature_Ready_Flag = false;
-        return;
-    }
-
-    if (Init_Finished_Flag && Accel_Transfering_Flag && (SYS_Timestamp.Get_Now_Microsecond() - Accel_Transfering_Timestamp) >= TRANSFERING_TIMEOUT)
-    {
-        // 加速度计传输超时
-        Accel_Transfering_Flag = true;
-        Accel_Transfering_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-        BMI088_Accel.SPI_Request_Accel();
-        Accel_Ready_Flag = false;
-        return;
-    }
-
-    if (Init_Finished_Flag && Gyro_Transfering_Flag && (SYS_Timestamp.Get_Now_Microsecond() - Gyro_Transfering_Timestamp) >= TRANSFERING_TIMEOUT)
-    {
-        // 陀螺仪传输超时
-        Gyro_Transfering_Flag = true;
-        Gyro_Transfering_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-        BMI088_Gyro.SPI_Request_Gyro();
-        Gyro_Ready_Flag = false;
-        return;
-    }
-
-    if (Init_Finished_Flag && Temperature_Transfering_Flag && (SYS_Timestamp.Get_Now_Microsecond() - Temperature_Transfering_Timestamp) >= TRANSFERING_TIMEOUT)
-    {
-        // 温度传输超时
-        Temperature_Transfering_Flag = true;
-        Temperature_Transfering_Timestamp = SYS_Timestamp.Get_Now_Microsecond();
-        BMI088_Accel.SPI_Request_Temperature();
-        Temperature_Ready_Flag = false;
-        return;
+        BaseType_t higherPriorityTaskWoken = pdFALSE;
+        (void)xTaskNotifyFromISR(vqfTaskHandle_, bits, eSetBits,
+                                 &higherPriorityTaskWoken);
+        portYIELD_FROM_ISR(higherPriorityTaskWoken);
     }
 }
-
-/**
- * @brief 四元数状态转移函数
- *
- * @param Vector_X 状态向量
- * @param Vector_U 输入向量
- */
-Class_Matrix_f32<4, 1> Class_BMI088::EKF_Function_F(const Class_Matrix_f32<4, 1> &Vector_X, const Class_Matrix_f32<3, 1> &Vector_U, const float &D_T)
-{
-    Class_Matrix_f32<4, 1> matrix_result;
-
-    // 角速度矩阵
-    Class_Matrix_f32<4, 4> matrix_omega;
-    matrix_omega[0][0] = 0.0f;
-    matrix_omega[0][1] = -Vector_U[0][0];
-    matrix_omega[0][2] = -Vector_U[1][0];
-    matrix_omega[0][3] = -Vector_U[2][0];
-    matrix_omega[1][0] = Vector_U[0][0];
-    matrix_omega[1][1] = 0.0f;
-    matrix_omega[1][2] = Vector_U[2][0];
-    matrix_omega[1][3] = -Vector_U[1][0];
-    matrix_omega[2][0] = Vector_U[1][0];
-    matrix_omega[2][1] = -Vector_U[2][0];
-    matrix_omega[2][2] = 0.0f;
-    matrix_omega[2][3] = Vector_U[0][0];
-    matrix_omega[3][0] = Vector_U[2][0];
-    matrix_omega[3][1] = Vector_U[1][0];
-    matrix_omega[3][2] = -Vector_U[0][0];
-    matrix_omega[3][3] = 0.0f;
-
-    matrix_result = Vector_X + 0.5f * D_T * matrix_omega * Vector_X;
-
-    return matrix_result;
-}
-
-/**
- * @brief 四元数状态转移函数对状态的雅可比矩阵
- *
- * @param Vector_X 状态向量
- * @param Vector_U 输入向量
- */
-Class_Matrix_f32<4, 4> Class_BMI088::EKF_Function_Jacobian_F_X(const Class_Matrix_f32<4, 1> &Vector_X, const Class_Matrix_f32<3, 1> &Vector_U, const float &D_T)
-{
-    Class_Matrix_f32<4, 4> matrix_result;
-
-    // 角速度矩阵
-    Class_Matrix_f32<4, 4> matrix_omega;
-    matrix_omega[0][0] = 0.0f;
-    matrix_omega[0][1] = -Vector_U[0][0];
-    matrix_omega[0][2] = -Vector_U[1][0];
-    matrix_omega[0][3] = -Vector_U[2][0];
-    matrix_omega[1][0] = Vector_U[0][0];
-    matrix_omega[1][1] = 0.0f;
-    matrix_omega[1][2] = Vector_U[2][0];
-    matrix_omega[1][3] = -Vector_U[1][0];
-    matrix_omega[2][0] = Vector_U[1][0];
-    matrix_omega[2][1] = -Vector_U[2][0];
-    matrix_omega[2][2] = 0.0f;
-    matrix_omega[2][3] = Vector_U[0][0];
-    matrix_omega[3][0] = Vector_U[2][0];
-    matrix_omega[3][1] = Vector_U[1][0];
-    matrix_omega[3][2] = -Vector_U[0][0];
-
-    matrix_result = Namespace_ALG_Matrix::Identity<4, 4>() + 0.5f * D_T * matrix_omega;
-
-    return matrix_result;
-}
-
-/**
- * @brief 四元数状态转移函数对过程噪声的雅可比矩阵
- *
- * @param Vector_X 状态向量
- * @param Vector_U 输入向量
- */
-Class_Matrix_f32<4, 3> Class_BMI088::EKF_Function_Jacobian_F_W(const Class_Matrix_f32<4, 1> &Vector_X, const Class_Matrix_f32<3, 1> &Vector_U, const float &D_T)
-{
-    Class_Matrix_f32<4, 3> matrix_result;
-
-    // 四元数矩阵
-    Class_Matrix_f32<4, 3> matrix_q;
-    matrix_q[0][0] = -Vector_X[1][0];
-    matrix_q[0][1] = -Vector_X[2][0];
-    matrix_q[0][2] = -Vector_X[3][0];
-    matrix_q[1][0] = Vector_X[0][0];
-    matrix_q[1][1] = -Vector_X[3][0];
-    matrix_q[1][2] = Vector_X[2][0];
-    matrix_q[2][0] = Vector_X[3][0];
-    matrix_q[2][1] = Vector_X[0][0];
-    matrix_q[2][2] = -Vector_X[1][0];
-    matrix_q[3][0] = -Vector_X[2][0];
-    matrix_q[3][1] = Vector_X[1][0];
-    matrix_q[3][2] = Vector_X[0][0];
-
-    matrix_result = 0.5f * D_T * matrix_q;
-
-    return matrix_result;
-}
-
-/**
- * @brief 四元数测量函数
- *
- * @param Vector_X 状态向量
- */
-Class_Matrix_f32<3, 1> Class_BMI088::EKF_Function_H(const Class_Matrix_f32<4, 1> &Vector_X, const float &D_T)
-{
-    Class_Matrix_f32<3, 1> matrix_result;
-
-    matrix_result[0][0] = 2.0f * (Vector_X[1][0] * Vector_X[3][0] - Vector_X[0][0] * Vector_X[2][0]);
-    matrix_result[1][0] = 2.0f * (Vector_X[2][0] * Vector_X[3][0] + Vector_X[0][0] * Vector_X[1][0]);
-    matrix_result[2][0] = Vector_X[0][0] * Vector_X[0][0] - Vector_X[1][0] * Vector_X[1][0] - Vector_X[2][0] * Vector_X[2][0] + Vector_X[3][0] * Vector_X[3][0];
-
-    return matrix_result;
-}
-
-/**
- * @brief 四元数测量函数对状态的雅可比矩阵
- *
- * @param Vector_X 状态向量
- */
-Class_Matrix_f32<3, 4> Class_BMI088::EKF_Function_Jacobian_H_X(const Class_Matrix_f32<4, 1> &Vector_X, const float &D_T)
-{
-    Class_Matrix_f32<3, 4> matrix_result;
-
-    matrix_result[0][0] = -2.0f * Vector_X[2][0];
-    matrix_result[0][1] = 2.0f * Vector_X[3][0];
-    matrix_result[0][2] = -2.0f * Vector_X[0][0];
-    matrix_result[0][3] = 2.0f * Vector_X[1][0];
-
-    matrix_result[1][0] = 2.0f * Vector_X[1][0];
-    matrix_result[1][1] = 2.0f * Vector_X[0][0];
-    matrix_result[1][2] = 2.0f * Vector_X[3][0];
-    matrix_result[1][3] = 2.0f * Vector_X[2][0];
-
-    matrix_result[2][0] = 2.0f * Vector_X[0][0];
-    matrix_result[2][1] = -2.0f * Vector_X[1][0];
-    matrix_result[2][2] = -2.0f * Vector_X[2][0];
-    matrix_result[2][3] = 2.0f * Vector_X[3][0];
-
-    return matrix_result;
-}
-
-/**
- * @brief 四元数测量函数对测量噪声的雅可比矩阵
- *
- * @param Vector_X 状态向量
- */
-Class_Matrix_f32<3, 3> Class_BMI088::EKF_Function_Jacobian_H_V(const Class_Matrix_f32<4, 1> &Vector_X, const float &D_T)
-{
-    return Namespace_ALG_Matrix::Identity<3, 3>();
-}
-
-/**
- * @brief 卡方检验
- *
- */
-void Class_BMI088::Accel_Chi_Square_Calculate()
-{
-    Class_Matrix_f32<3, 1> vector_error;
-    Class_Matrix_f32<3, 4> matrix_h_x;
-    Class_Matrix_f32<3, 3> matrix_d;
-
-    vector_error = Vector_Normalized_Accel - EKF_Quaternion.Function_H(EKF_Quaternion.Vector_X, D_T);
-
-    matrix_h_x = EKF_Quaternion.Function_Jacobian_H_X(EKF_Quaternion.Vector_X, D_T);
-
-    matrix_d = matrix_h_x * EKF_Quaternion.Matrix_P_Prior * matrix_h_x.Get_Transpose() + EKF_Quaternion.Matrix_R;
-
-    Accel_Chi_Square_Loss = (vector_error.Get_Transpose() * matrix_d.Get_Inverse() * vector_error)[0][0];
-}
-
-/************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

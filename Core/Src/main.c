@@ -34,6 +34,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
 
 /* USER CODE END Includes */
 
@@ -55,6 +56,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+static uint32_t bootResetFlags;
 
 /* USER CODE END PV */
 
@@ -79,6 +81,8 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  bootResetFlags = RCC->RSR;
+  __HAL_RCC_CLEAR_RESET_FLAGS();
 
   /* USER CODE END 1 */
 
@@ -133,6 +137,16 @@ int main(void)
   MX_OCTOSPI2_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+  char usart10BootMessage[96];
+  const int usart10BootMessageLength = snprintf(
+      usart10BootMessage, sizeof(usart10BootMessage),
+      "BOOT: USART10 115200 8N1 XCPDIAG=20261203-VQF6-DMA-01 RSR=0x%08lX\r\n",
+      (unsigned long)bootResetFlags);
+  if (usart10BootMessageLength > 0)
+  {
+    HAL_UART_Transmit(&huart10, (uint8_t *)usart10BootMessage,
+                      (uint16_t)usart10BootMessageLength, 100U);
+  }
 
   /* USER CODE END 2 */
 

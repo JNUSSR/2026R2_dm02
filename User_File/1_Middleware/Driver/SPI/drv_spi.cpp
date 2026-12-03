@@ -405,12 +405,11 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 
         SPI1_Manage_Object.Rx_Timestamp = SYS_Timestamp.Get_Current_Timestamp();
 
+        SPI1_Manage_Object.Activate_GPIOx = nullptr;
         if (SPI1_Manage_Object.Callback_Function != nullptr)
         {
             SPI1_Manage_Object.Callback_Function(SPI1_Manage_Object.Tx_Buffer, SPI1_Manage_Object.Rx_Buffer, SPI1_Manage_Object.Tx_Buffer_Length, SPI1_Manage_Object.Rx_Buffer_Length);
         }
-
-        SPI1_Manage_Object.Activate_GPIOx = nullptr;
     }
     else if (hspi->Instance == SPI2)
     {
@@ -428,12 +427,11 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 
         SPI2_Manage_Object.Rx_Timestamp = SYS_Timestamp.Get_Current_Timestamp();
 
+        SPI2_Manage_Object.Activate_GPIOx = nullptr;
         if (SPI2_Manage_Object.Callback_Function != nullptr)
         {
             SPI2_Manage_Object.Callback_Function(SPI2_Manage_Object.Tx_Buffer, SPI2_Manage_Object.Rx_Buffer, SPI2_Manage_Object.Tx_Buffer_Length, SPI2_Manage_Object.Rx_Buffer_Length);
         }
-
-        SPI2_Manage_Object.Activate_GPIOx = nullptr;
     }
     else if (hspi->Instance == SPI3)
     {
@@ -451,12 +449,11 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 
         SPI3_Manage_Object.Rx_Timestamp = SYS_Timestamp.Get_Current_Timestamp();
 
+        SPI3_Manage_Object.Activate_GPIOx = nullptr;
         if (SPI3_Manage_Object.Callback_Function != nullptr)
         {
             SPI3_Manage_Object.Callback_Function(SPI3_Manage_Object.Tx_Buffer, SPI3_Manage_Object.Rx_Buffer, SPI3_Manage_Object.Tx_Buffer_Length, SPI3_Manage_Object.Rx_Buffer_Length);
         }
-
-        SPI3_Manage_Object.Activate_GPIOx = nullptr;
     }
     else if (hspi->Instance == SPI4)
     {
@@ -474,12 +471,11 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 
         SPI4_Manage_Object.Rx_Timestamp = SYS_Timestamp.Get_Current_Timestamp();
 
+        SPI4_Manage_Object.Activate_GPIOx = nullptr;
         if (SPI4_Manage_Object.Callback_Function != nullptr)
         {
             SPI4_Manage_Object.Callback_Function(SPI4_Manage_Object.Tx_Buffer, SPI4_Manage_Object.Rx_Buffer, SPI4_Manage_Object.Tx_Buffer_Length, SPI4_Manage_Object.Rx_Buffer_Length);
         }
-
-        SPI4_Manage_Object.Activate_GPIOx = nullptr;
     }
     else if (hspi->Instance == SPI5)
     {
@@ -497,12 +493,11 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 
         SPI5_Manage_Object.Rx_Timestamp = SYS_Timestamp.Get_Current_Timestamp();
 
+        SPI5_Manage_Object.Activate_GPIOx = nullptr;
         if (SPI5_Manage_Object.Callback_Function != nullptr)
         {
-            SPI5_Manage_Object.Callback_Function(SPI5_Manage_Object.Tx_Buffer, SPI5_Manage_Object.Rx_Buffer, SPI5_Manage_Object.Rx_Buffer_Length, SPI5_Manage_Object.Rx_Buffer_Length);
+            SPI5_Manage_Object.Callback_Function(SPI5_Manage_Object.Tx_Buffer, SPI5_Manage_Object.Rx_Buffer, SPI5_Manage_Object.Tx_Buffer_Length, SPI5_Manage_Object.Rx_Buffer_Length);
         }
-
-        SPI5_Manage_Object.Activate_GPIOx = nullptr;
     }
     else if (hspi->Instance == SPI6)
     {
@@ -520,12 +515,11 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 
         SPI6_Manage_Object.Rx_Timestamp = SYS_Timestamp.Get_Current_Timestamp();
 
+        SPI6_Manage_Object.Activate_GPIOx = nullptr;
         if (SPI6_Manage_Object.Callback_Function != nullptr)
         {
             SPI6_Manage_Object.Callback_Function(SPI6_Manage_Object.Tx_Buffer, SPI6_Manage_Object.Rx_Buffer, SPI6_Manage_Object.Tx_Buffer_Length, SPI6_Manage_Object.Rx_Buffer_Length);
         }
-
-        SPI6_Manage_Object.Activate_GPIOx = nullptr;
     }
 }
 

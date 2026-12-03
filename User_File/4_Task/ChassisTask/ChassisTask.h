@@ -13,6 +13,9 @@ extern "C" {
  */
 void Chassis_Task_Init(void);
 
+/** @brief External Mode test build: issue one safe disabled cycle without starting the periodic chassis task. */
+void Chassis_Task_DisableForExternalModeTest(void);
+
 /**
  * @brief 底盘任务入口（1ms周期）
  */

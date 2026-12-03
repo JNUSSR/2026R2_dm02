@@ -22,6 +22,8 @@
 #include "task.h"
 #include "main.h"
 #include "cmsis_os.h"
+#include "usart.h"
+#include <string.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -33,6 +35,15 @@
 #include "ClampingTask.h"
 #include "Uart_Task.h"
 #include "4_Task/Communication/communication_config.h"
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+#include "4_Task/ExternalMode/external_mode_task.h"
+#endif
+
+static void SendStartupMarker(const char *message)
+{
+  (void)HAL_UART_Transmit(&huart10, (uint8_t *)message,
+                          (uint16_t)strlen(message), 100U);
+}
 
 /* USER CODE END Includes */
 
@@ -115,11 +126,23 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
 
+  SendStartupMarker("RTOS INIT ENTER\r\n");
 #if ROBOT_CHASSIS_ONLY
   // Bind motor objects before CAN interrupts can deliver their first feedback.
   Chassis_Task_Init();
+  SendStartupMarker("CHASSIS OBJECTS INIT\r\n");
 #endif
   Task_Init();
+  SendStartupMarker("TASK INIT DONE\r\n");
+#if ROBOT_CHASSIS_ONLY && defined(EXT_IMU_TEST_MODEL_ENABLED)
+  // Send one disabled/zero-output cycle, then omit the periodic chassis task during XCP testing.
+  Chassis_Task_DisableForExternalModeTest();
+  SendStartupMarker("CHASSIS LOOP DISABLED FOR XCP TEST\r\n");
+#endif
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+  ExternalMode_Task_Init();
+  SendStartupMarker("XCP TASK CREATE DONE\r\n");
+#endif
 
   /* USER CODE END Init */
 
@@ -161,12 +184,20 @@ void MX_FREERTOS_Init(void) {
   ClampingTaskHandle = osThreadNew(StartTaskClamping, NULL, &ClampingTask_attributes);
 #endif
 
+#if !defined(EXT_IMU_TEST_MODEL_ENABLED)
   /* creation of ChassisTask */
   ChassisTaskHandle = osThreadNew(StartTaskChassis, NULL, &ChassisTask_attributes);
-  if (MAVLinkTaskHandle == NULL || ChassisTaskHandle == NULL)
+#endif
+  if (MAVLinkTaskHandle == NULL)
   {
     Error_Handler();
   }
+#if !defined(EXT_IMU_TEST_MODEL_ENABLED)
+  if (ChassisTaskHandle == NULL)
+  {
+    Error_Handler();
+  }
+#endif
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */

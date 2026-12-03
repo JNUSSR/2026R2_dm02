@@ -14,11 +14,16 @@
 #include "fdcan.h"
 #include "spi.h"
 #include "adc.h"
+#include "usart.h"
 #include "1_Middleware/Driver/CAN/drv_can.h"
 #include "1_Middleware/Driver/ADC/drv_adc.h"
 #include "1_Middleware/Driver/SPI/drv_spi.h"
 #include "1_Middleware/Driver/UART/drv_uart.h"
 #include "2_Device/BSP/Power/bsp_power.h"
+#include "2_Device/BSP/BMI088/bsp_bmi088.h"
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+#include "4_Task/ExternalMode/external_mode_task.h"
+#endif
 #include "4_Task/ChassisTask/ChassisTask.h"
 #include "4_Task/ClampingTask/ClampingTask.h"
 #include "4_Task/ClimbingTask/ClimbingTask2.h"
@@ -28,6 +33,7 @@
 #include "1_Middleware/Driver/Uart_printf/uart_printf.h"
 #include "3_Module/arm/arm.h"
 #include "3_Module/Climbing/climbing_controller.h"
+#include <cstring>
 
 /* Private macros ------------------------------------------------------------*/
 
@@ -37,6 +43,12 @@
 extern ClampingController clampingCtrl;//初始化Task_Clamping使用
 // 全局初始化完成标志位
 bool init_finished = false;
+
+static void SendTaskStartupMarker(const char *message)
+{
+    (void)HAL_UART_Transmit(&huart10, reinterpret_cast<uint8_t *>(const_cast<char *>(message)),
+                            static_cast<uint16_t>(std::strlen(message)), 100U);
+}
 
 /* Private function declarations ---------------------------------------------*/
 
@@ -159,33 +171,22 @@ void CAN3_Global_Call_Back(FDCAN_RxHeaderTypeDef &Header, uint8_t *Buffer) {
  */
 void Task1ms_Callback()
 {
+    BSP_BMI088.TIM_1ms_Watchdog_Callback();
+
     // 在1ms定时器中断中调用CAN回调函数, 防止任务多次重复发送导致电机疯转
 #if !ROBOT_CHASSIS_ONLY
     TIM_1ms_CAN_PeriodElapsedCallback();
 #endif
 
+#ifndef EXT_IMU_TEST_MODEL_ENABLED
     Chassis_Task_1ms_Notify();
+#endif
+#ifdef EXT_IMU_TEST_MODEL_ENABLED
+    ExternalMode_Notify_1ms_FromISR();
+#endif
     
     // 喂狗
     TIM_1ms_IWDG_PeriodElapsedCallback();
-}
-
-/**
- * @brief 每125us调用一次
- *
- */
-void Task125us_Callback()
-{
-    
-}
-
-/**
- * @brief 每10us调用一次
- *
- */
-void Task10us_Callback()
-{
-    
 }
 
 /**
@@ -195,6 +196,8 @@ void Task10us_Callback()
 void Task_Init()
 {
     SYS_Timestamp.Init(&htim5);
+    HAL_TIM_Base_Start_IT(&htim5);
+    SendTaskStartupMarker("TASK TIMESTAMP READY\r\n");
 
     //串口回调测试
     // UART_Init(&huart7, &USART_DEBUG_CALLBACK);
@@ -205,26 +208,43 @@ void Task_Init()
     CAN_Init(&hfdcan1, CAN1_Global_Call_Back);
 #endif
     CAN_Init(&hfdcan2, CAN2_Global_Call_Back);
+    SendTaskStartupMarker("TASK CAN2 READY\r\n");
 #if !ROBOT_CHASSIS_ONLY
     CAN_Init(&hfdcan3, CAN3_Global_Call_Back); 
 #endif
 
     // 电源相关ADC
     ADC_Init(&hadc1, 1);
+    SendTaskStartupMarker("TASK ADC READY\r\n");
 
     // 打开DC5输出后再初始化BMI088
     BSP_Power.Init(false, false, true);
+    SendTaskStartupMarker("TASK BMI POWER READY\r\n");
+    SPI_Init(&hspi2, [](uint8_t *tx, uint8_t *rx,
+                        uint16_t txLength, uint16_t rxLength)
+    {
+        BSP_BMI088.SPI_RxCpltCallback(tx, rx, txLength, rxLength);
+    });
+    SendTaskStartupMarker("TASK SPI CALLBACK READY\r\n");
+    // Initialization polls DMA completions before osKernelStart().
+    // Priority 4 lets those IRQs run through FreeRTOS critical-section masking;
+    // no RTOS API is called until the priorities return to 5.
+    HAL_NVIC_SetPriority(DMA2_Stream3_IRQn, 4, 0);
+    HAL_NVIC_SetPriority(DMA2_Stream4_IRQn, 4, 0);
+    HAL_NVIC_SetPriority(SPI2_IRQn, 4, 0);
+    SendTaskStartupMarker("TASK BMI088 INIT ENTER\r\n");
+    BSP_BMI088.Init();
+    SendTaskStartupMarker("TASK BMI088 INIT DONE\r\n");
+    HAL_NVIC_SetPriority(DMA2_Stream3_IRQn, 5, 0);
+    HAL_NVIC_SetPriority(DMA2_Stream4_IRQn, 5, 0);
+    HAL_NVIC_SetPriority(SPI2_IRQn, 5, 0);
+    HAL_NVIC_SetPriority(EXTI15_10_IRQn, 5, 0);
+    BSP_BMI088.Start_VQF_Task();
+    SendTaskStartupMarker("TASK BMI088 VQF READY\r\n");
 
     // 定时器中断初始化
-#if !ROBOT_CHASSIS_ONLY
-    HAL_TIM_Base_Start_IT(&htim4);
-#endif
-    HAL_TIM_Base_Start_IT(&htim5);
     HAL_TIM_Base_Start_IT(&htim6);
     HAL_TIM_Base_Start_IT(&htim7);
-#if !ROBOT_CHASSIS_ONLY
-    HAL_TIM_Base_Start_IT(&htim8);
-#endif
 
 
     //在Task_Init中初始化Task_Clamping，解决了按复位按钮后电机无法正常运行的问题
@@ -255,6 +275,7 @@ extern "C" void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     {
         return;
     }
+    BSP_BMI088.EXTI_Flag_Callback(GPIO_Pin);
 }
 
 /**
@@ -270,11 +291,7 @@ extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     }
 
     // 选择回调函数
-    if (htim->Instance == TIM4)
-    {
-        Task10us_Callback();
-    }
-    else if (htim->Instance == TIM5)
+    if (htim->Instance == TIM5)
     {
         Task3600s_Callback();
     }
@@ -285,10 +302,6 @@ extern "C" void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     else if (htim->Instance == TIM7)
     {
         Task1ms_Callback();
-    }
-    else if (htim->Instance == TIM8)
-    {
-        Task125us_Callback();
     }
 }
 
